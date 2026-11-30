@@ -139,7 +139,14 @@ export class WalletSdkAdapter {
         posts.add(url.pathname);
         await oneShot('miner-post', { path: url.pathname, bodySha256: sha(options.body ?? '') });
       } else if (method !== 'GET' || url.pathname !== '/session/info') throw fail('WALLET_MINER_PATH_REFUSED');
-      try { return await rawFetch(input, { ...options, signal: options.signal ? AbortSignal.any([options.signal, abort.signal]) : abort.signal }); }
+      try {
+        const response = await rawFetch(input, { ...options, signal: options.signal ? AbortSignal.any([options.signal, abort.signal]) : abort.signal });
+        if (method === 'POST' && !response.ok && Number.isInteger(response.status) && response.status >= 400 && response.status <= 599) {
+          try { await response.body?.cancel(); } catch { /* Response cleanup must not obscure the bounded HTTP failure. */ }
+          throw Object.assign(fail('WALLET_MINER_HTTP_REFUSED'), { minerPhase: url.pathname.slice('/session/'.length), minerHttpStatus: response.status });
+        }
+        return response;
+      }
       catch (error) { recoveryBlocked = true; throw error; }
     };
     const dispose = async () => {
@@ -271,7 +278,15 @@ export class WalletSdkAdapter {
       };
       rt.open = async (id, key) => {
         try { return await sdk.notifyMinerOpen(draft.endpoint, id, key.publicKey, {}, AbortSignal.timeout(60000), signedHeaders(id, key), safeFetch, { waitMs: 0, intervalMs: 0 }); }
-        catch (error) { recoveryBlocked = true; throw error; }
+        catch (error) {
+          recoveryBlocked = true;
+          const code = error && typeof error === 'object' ? Object.getOwnPropertyDescriptor(error, 'code')?.value
+            ?? Object.getOwnPropertyDescriptor(error, 'message')?.value : undefined;
+          if (['WALLET_MINER_HTTP_REFUSED', 'MINER_REQUEST_ABORTED', 'MINER_NETWORK_UNAVAILABLE', 'MINER_DNS_REFUSED',
+            'MINER_REDIRECT_REFUSED', 'WALLET_MINER_PATH_REFUSED', 'WALLET_MINER_POST_ALREADY_ATTEMPTED',
+            'WALLET_EXECUTION_STOPPED', 'WALLET_READ_TIMEOUT'].includes(code)) throw error;
+          throw Object.assign(fail('WALLET_MINER_OPEN_FAILED'), { cause: error, minerPhase: 'open' });
+        }
       };
       rt.close = async (settlement, key, fromBlock) => {
         assertActive();

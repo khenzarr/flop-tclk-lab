@@ -5,6 +5,7 @@ import * as crypto from '@polkadot/util-crypto';
 import * as util from '@polkadot/util';
 import { WalletSdkAdapter, WALLET_RPC, WALLET_SDK_VERSION } from '../agent/wallet-sdk.mjs';
 import { TESTNET_GENESIS } from '../agent/gateway.mjs';
+import { classifyWalletFailure } from '../agent/wallet-service.mjs';
 
 const entry = import.meta.resolve('@flop-labs/sdk');
 const [runtime, http, auth, submitter, compat] = await Promise.all([
@@ -35,7 +36,7 @@ function fixturePair(seed) {
     sign: payload => `0x${Buffer.from([1, ...crypto.sr25519Sign(payload, pair)]).toString('hex')}` };
 }
 
-function protocolHarness({ corruptReceipt = false } = {}) {
+function protocolHarness({ corruptReceipt = false, postFailure, malformedOpen = false } = {}) {
   const funding = fixturePair(71); const miner = fixturePair(72);
   const enclave = cc.SessionKey.fromSeed(new Uint8Array(32).fill(73));
   const identity = { requestedSlug: 'fixture/model', registryModel: 'Fixture', registryVersion: '1',
@@ -43,7 +44,8 @@ function protocolHarness({ corruptReceipt = false } = {}) {
     measuredRoot: new Uint8Array(32).fill(2), decodePolicyHash: new Uint8Array(32).fill(3), precision: 1 };
   const identityWire = { ...identity, modelHash: hex(identity.modelHash), measuredRoot: hex(identity.measuredRoot),
     decodePolicyHash: hex(identity.decodePolicyHash) };
-  const counts = { signatures: 0, broadcasts: 0, disconnects: 0, posts: [], authRequests: [], writes: [], saved: [], timeline: [] };
+  const counts = { signatures: 0, broadcasts: 0, disconnects: 0, posts: [], authRequests: [], writes: [], saved: [], timeline: [],
+    failedBodyReads: 0, failedBodyCancels: 0 };
   const seenAuthNonces = new Set();
   const encodedPayload = new Uint8Array(300).fill(19);
   let privateIntent; let agentKey; let host; let settledClaim; let generatedReceipt;
@@ -130,6 +132,14 @@ function protocolHarness({ corruptReceipt = false } = {}) {
     counts.posts.push(path); counts.timeline.push(path);
     const body = JSON.parse(request.body);
     assert.equal(body.channelId, privateIntent.channelId);
+    if (postFailure && path === `/session/${postFailure.phase}`) {
+      const response = new Response('PRIVATE_MINER_TOKEN /private/path {not-json}', { status: postFailure.status });
+      const read = response.body.getReader.bind(response.body); const cancel = response.body.cancel.bind(response.body);
+      response.body.getReader = (...args) => { counts.failedBodyReads++; return read(...args); };
+      response.body.cancel = (...args) => { counts.failedBodyCancels++; return cancel(...args); };
+      return response;
+    }
+    if (malformedOpen && path === '/session/open') return new Response('PRIVATE_MINER_TOKEN {not-json}', { status: 200 });
     if (path === '/session/open') {
       assert.equal(body.agentKey, hex(agentKey));
       host = new cc.MinerSessionHost(raw(privateIntent.channelId), enclave, cc.QWEN2_5_0_5B, 1,
@@ -215,4 +225,37 @@ test('the real SDK rejects a corrupted enclave receipt without ACK, close or aut
   assert.equal(h.counts.saved.length, 0); assert.equal(h.counts.signatures, 1); assert.equal(h.counts.broadcasts, 1);
   assert.equal(h.counts.writes.filter(value => value.kind === 'chain-submit').length, 1);
   assert.equal(h.counts.disconnects, 1);
+});
+
+test('the real SDK retains safe miner HTTP refusal details without reading error bodies or replaying paid work', { timeout: 15000 }, async t => {
+  for (const postFailure of [{ phase: 'open', status: 409 }, { phase: 'turn', status: 413 }]) {
+    await t.test(`${postFailure.phase} HTTP ${postFailure.status}`, async t => {
+      const h = protocolHarness({ postFailure }); const prepared = await h.adapter.prepare(h.draft, h.hooks);
+      t.after(() => prepared.dispose());
+      await assert.rejects(prepared.execute(), error => {
+        const failure = classifyWalletFailure(error);
+        assert.deepEqual(failure, { code: 'WALLET_MINER_HTTP_REFUSED', minerPhase: postFailure.phase, minerHttpStatus: postFailure.status });
+        assert.doesNotMatch(JSON.stringify(failure), /PRIVATE_|private\/path|not-json/); return true;
+      });
+      assert.deepEqual(h.counts.posts, postFailure.phase === 'open' ? ['/session/open'] : ['/session/open', '/session/turn']);
+      assert.equal(h.counts.failedBodyReads, 0); assert.equal(h.counts.failedBodyCancels, 1);
+      assert.equal(h.counts.saved.length, 0); assert.equal(h.counts.signatures, 1); assert.equal(h.counts.broadcasts, 1);
+      assert.equal(h.counts.writes.filter(value => value.kind === 'chain-submit').length, 1);
+      await assert.rejects(prepared.execute(), /WALLET_RUN_ALREADY_ATTEMPTED/);
+      assert.equal(h.counts.broadcasts, 1);
+    });
+  }
+});
+
+test('a malformed successful miner open response retains its fixed primary failure instead of the blocked recovery', { timeout: 15000 }, async t => {
+  const h = protocolHarness({ malformedOpen: true }); const prepared = await h.adapter.prepare(h.draft, h.hooks);
+  t.after(() => prepared.dispose());
+  await assert.rejects(prepared.execute(), error => {
+    const failure = classifyWalletFailure(error);
+    assert.deepEqual(failure, { code: 'WALLET_MINER_OPEN_FAILED', minerPhase: 'open' });
+    assert.doesNotMatch(JSON.stringify(failure), /PRIVATE_|not-json/); return true;
+  });
+  assert.deepEqual(h.counts.posts, ['/session/open']); assert.equal(h.counts.saved.length, 0);
+  assert.equal(h.counts.signatures, 1); assert.equal(h.counts.broadcasts, 1);
+  assert.equal(h.counts.writes.filter(value => value.kind === 'chain-submit').length, 1);
 });

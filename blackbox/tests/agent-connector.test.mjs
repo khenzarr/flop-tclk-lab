@@ -93,6 +93,10 @@ test('every wallet route requires local pairing and preserves safe wallet error 
     agentService.walletSign = () => { throw new Error('fixture-secret /private/path'); };
     assert.deepEqual(await (await post('walletSign', { origin: base, authorization })).json(),
       { category: 'WALLET_ERROR', code: 'WALLET_REQUEST_REFUSED' });
+    agentService.walletPrepare = () => { throw Object.assign(new Error('WALLET_MINER_HTTP_REFUSED'),
+      { minerPhase: 'open', minerHttpStatus: 409, responseBody: 'PRIVATE_RESPONSE' }); };
+    assert.deepEqual(await (await post('walletPrepare', { origin: base, authorization })).json(),
+      { category: 'WALLET_ERROR', code: 'WALLET_MINER_HTTP_REFUSED', minerPhase: 'open', minerHttpStatus: 409 });
     assert.equal((await post('walletBurnArbitraryNonce', { origin: base, authorization })).status, 404);
     assert.equal((await fetch(`${base}/agent-assets/agent-wallet.js`)).status, 200);
     const guide = await fetch(`${base}/agent-wallet-guide.md`);

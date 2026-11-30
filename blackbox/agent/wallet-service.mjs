@@ -18,15 +18,24 @@ export const WALLET_SAFE_CODES = new Set(['WALLET_NOT_CONNECTED', 'WALLET_BUSY',
   'WALLET_MINER_PATH_REFUSED', 'WALLET_MINER_POST_ALREADY_ATTEMPTED', 'WALLET_PAYLOAD_MISMATCH', 'WALLET_READ_TIMEOUT',
   'WALLET_RUN_ALREADY_ATTEMPTED', 'WALLET_RUNTIME_CHANGED', 'WALLET_SDK_PIN_MISMATCH', 'WALLET_SETTLEMENT_MISMATCH',
   'WALLET_SETTLEMENT_UNKNOWN', 'WALLET_PREPARATION_REFUSED', 'WALLET_EXECUTION_REFUSED', 'WALLET_REQUEST_REFUSED',
-  'MINER_DNS_REFUSED', 'MINER_REQUEST_ABORTED', 'MINER_REDIRECT_REFUSED']);
+  'MINER_DNS_REFUSED', 'MINER_REQUEST_ABORTED', 'MINER_REDIRECT_REFUSED', 'MINER_NETWORK_UNAVAILABLE',
+  'WALLET_MINER_HTTP_REFUSED', 'WALLET_MINER_OPEN_FAILED']);
 const safeCodes = WALLET_SAFE_CODES;
-const genericFailureCodes = new Set(['WALLET_PREPARATION_REFUSED', 'WALLET_EXECUTION_REFUSED', 'WALLET_REQUEST_REFUSED', 'WALLET_RECOVERY_REQUIRED']);
+const genericFailureCodes = new Set(['WALLET_PREPARATION_REFUSED', 'WALLET_EXECUTION_REFUSED', 'WALLET_REQUEST_REFUSED', 'WALLET_RECOVERY_REQUIRED',
+  'WALLET_MINER_OPEN_FAILED', 'WALLET_AUTOMATIC_RECOVERY_REFUSED']);
 const ownData = (value, key) => {
   try {
     const descriptor = Object.getOwnPropertyDescriptor(value, key);
     return descriptor && Object.hasOwn(descriptor, 'value') ? descriptor.value : undefined;
   } catch { return undefined; }
 };
+function minerFailureFields(value, code) {
+  if (code === 'WALLET_MINER_OPEN_FAILED') return { minerPhase: 'open' };
+  if (code !== 'WALLET_MINER_HTTP_REFUSED') return {};
+  const phase = ownData(value, 'minerPhase'); const status = ownData(value, 'minerHttpStatus');
+  return ['open', 'turn', 'ack', 'checkpoint', 'close'].includes(phase) && Number.isInteger(status) && status >= 400 && status <= 599
+    ? { minerPhase: phase, minerHttpStatus: status } : {};
+}
 
 // Only known public codes escape SDK wrappers. Never inspect getters, stacks or raw diagnostic text.
 export function classifyWalletFailure(error, fallback = 'WALLET_EXECUTION_REFUSED') {
@@ -40,7 +49,7 @@ export function classifyWalletFailure(error, fallback = 'WALLET_EXECUTION_REFUSE
       if (typeof code !== 'string' || !safeCodes.has(code)) continue;
       const minimum = code === 'WALLET_ESCROW_TOO_LOW' ? ownData(value, 'minimumEscrowRaw') : undefined;
       const fee = code === 'WALLET_FEE_ALLOWANCE_EXCEEDED' ? ownData(value, 'feeEstimateRaw') : undefined;
-      const result = { code, ...(typeof minimum === 'string' && /^[1-9][0-9]{0,39}$/.test(minimum) ? { minimumEscrowRaw: minimum } : {}),
+      const result = { code, ...minerFailureFields(value, code), ...(typeof minimum === 'string' && /^[1-9][0-9]{0,39}$/.test(minimum) ? { minimumEscrowRaw: minimum } : {}),
         ...(typeof fee === 'string' && /^[1-9][0-9]{0,39}$/.test(fee) ? { feeEstimateRaw: fee } : {}) };
       if (!genericFailureCodes.has(code)) return result;
       generic ??= result;
@@ -73,6 +82,7 @@ export function walletView(run) {
     'status', 'createdAt', 'startedAt', 'finishedAt', 'approvalHash', 'approvalExpiresAt', 'walletPlan', 'output',
     'receiptStatus', 'settlementVerification', 'rewardStatus', 'automaticRetries', 'errorCode', 'observation'];
   const view = Object.fromEntries(fields.filter(key => run[key] !== undefined).map(key => [key, run[key]]));
+  Object.assign(view, minerFailureFields(run, run.errorCode));
   view.journal = (run.journal ?? []).map(({ kind, at, path, txHash }) => ({ kind, at, ...(path ? { path } : {}), ...(txHash ? { txHash } : {}) }));
   return structuredClone(view);
 }
@@ -154,10 +164,13 @@ export class WalletService {
     } catch (error) {
       await dispose(this.handles.get(id)); this.handles.delete(id);
       const failure = classifyWalletFailure(error, 'WALLET_PREPARATION_REFUSED');
-      const value = await this.update(id, run => { if (!pendingSpend(run) && !['CANCELED', 'REJECTED'].includes(run.status)) { run.status = 'REJECTED'; run.errorCode = failure.code; } });
+      const value = await this.update(id, run => { if (!pendingSpend(run) && !['CANCELED', 'REJECTED'].includes(run.status)) {
+        run.status = 'REJECTED'; run.errorCode = failure.code; Object.assign(run, minerFailureFields(failure, failure.code));
+      } });
       if (value.status === 'REJECTED') throw Object.assign(new Error(value.errorCode, { cause: error }),
         value.errorCode === 'WALLET_ESCROW_TOO_LOW' && failure.minimumEscrowRaw ? { minimumEscrowRaw: failure.minimumEscrowRaw } : {},
-        value.errorCode === 'WALLET_FEE_ALLOWANCE_EXCEEDED' && failure.feeEstimateRaw ? { feeEstimateRaw: failure.feeEstimateRaw } : {});
+        value.errorCode === 'WALLET_FEE_ALLOWANCE_EXCEEDED' && failure.feeEstimateRaw ? { feeEstimateRaw: failure.feeEstimateRaw } : {},
+        minerFailureFields(failure, value.errorCode));
       throw error;
     }
   }
@@ -203,7 +216,8 @@ export class WalletService {
         await this.update(body.id, run => {
           const submitted = run.journal.some(item => item.kind === 'chain-submit' || item.kind === 'miner-post');
           run.status = submitted ? 'UNKNOWN' : 'REJECTED';
-          run.errorCode = classifyWalletFailure(error, submitted ? 'WALLET_RECOVERY_REQUIRED' : 'WALLET_EXECUTION_REFUSED').code;
+          const failure = classifyWalletFailure(error, submitted ? 'WALLET_RECOVERY_REQUIRED' : 'WALLET_EXECUTION_REFUSED');
+          run.errorCode = failure.code; Object.assign(run, minerFailureFields(failure, failure.code));
           run.finishedAt = new Date(this.now()).toISOString();
         });
       } finally {

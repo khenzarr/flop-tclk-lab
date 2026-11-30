@@ -655,6 +655,58 @@ test('an interrupted miner request preserves the unknown payment and displays it
   assert.equal(interrupted.status, 'UNKNOWN'); assert.equal(h.calls.length, 1); h.app.dispose();
 });
 
+test('typed miner HTTP refusals show the exact safe phase and status while keeping the payment unknown', async () => {
+  for (const [phase, label] of [['open', 'session opening'], ['turn', 'the inference turn'], ['ack', 'the acknowledgement'],
+    ['checkpoint', 'the checkpoint'], ['close', 'session closing']]) {
+    const refused = { ...baseRun, funding: 'wallet', status: 'UNKNOWN', errorCode: 'WALLET_MINER_HTTP_REFUSED',
+      minerPhase: phase, minerHttpStatus: 409, minerResponseBody: 'SENSITIVE_FIXTURE_VALUE',
+      minerHeaders: { authorization: 'SENSITIVE_FIXTURE_VALUE' }, walletPlan: {},
+      journal: [{ kind: 'wallet-sign' }, { kind: 'chain-submit' }, { kind: 'miner-post', path: `/session/${phase}` }] };
+    const original = structuredClone(refused); const h = await harness({ initialRuns: [refused], spendingFrozen: true });
+    await h.elements.get('history-list').children[0].listeners.click();
+    assert.equal(h.elements.get('run-status').textContent, 'Wallet outcome unknown');
+    assert.ok(h.elements.get('run-explanation').textContent.includes(`Miner refused ${label} (HTTP 409).`));
+    const facts = h.elements.get('record-facts').children.map(row => row.children.map(node => node.textContent).join(' ')).join(' ');
+    assert.ok(facts.includes(`Miner request phase ${label}`)); assert.match(facts, /Miner HTTP status 409/);
+    assert.match(facts, /Wallet signature requests 1.*Chain submission attempts 1.*Miner HTTP attempts 1/);
+    assert.doesNotMatch(h.elements.get('run-explanation').textContent + facts, /SENSITIVE_FIXTURE_VALUE|was refunded|Payment finalized/);
+    assert.equal(h.elements.get('prepare-task').disabled, false); assert.equal(h.elements.get('approval-actions').hidden, true);
+    assert.equal(h.elements.get('reconcile-run').hidden, false); assert.equal(h.calls.length, 1);
+    assert.deepEqual(refused, original); h.app.dispose();
+  }
+});
+
+test('malformed miner HTTP metadata and metadata attached to another code never appear as diagnostics', async () => {
+  for (const changes of [
+    { minerPhase: 'https://private.invalid/SENSITIVE_FIXTURE_VALUE' }, { minerPhase: 'constructor' },
+    { minerHttpStatus: '409' }, { minerHttpStatus: 200 }, { minerHttpStatus: 399 }, { minerHttpStatus: 600 },
+    { minerHttpStatus: { authorization: 'SENSITIVE_FIXTURE_VALUE' } }, { errorCode: 'MINER_REQUEST_ABORTED' },
+    { errorCode: 'WALLET_MINER_OPEN_FAILED' },
+  ]) {
+    const refused = { ...baseRun, funding: 'wallet', status: 'UNKNOWN', errorCode: 'WALLET_MINER_HTTP_REFUSED',
+      minerPhase: 'open', minerHttpStatus: 409, walletPlan: {}, journal: [], ...changes };
+    const h = await harness({ initialRuns: [refused] }); await h.elements.get('history-list').children[0].listeners.click();
+    const facts = h.elements.get('record-facts').children.map(row => row.children.map(node => node.textContent).join(' ')).join(' ');
+    assert.doesNotMatch(facts, /Miner request phase|Miner HTTP status/);
+    assert.doesNotMatch(h.elements.get('run-explanation').textContent + facts, /SENSITIVE_FIXTURE_VALUE|https:\/\/private|\(HTTP 409\)/);
+    assert.equal(refused.status, 'UNKNOWN'); assert.equal(h.calls.length, 1); h.app.dispose();
+  }
+});
+
+test('unverified open responses and historical blocked recovery remain unresolved without inventing an HTTP cause', async () => {
+  for (const [code, reason] of [['WALLET_MINER_OPEN_FAILED', /session-opening response could not be verified/],
+    ['WALLET_AUTOMATIC_RECOVERY_REFUSED', /Automatic recovery was stopped.*original failure was not retained/]]) {
+    const run = { ...baseRun, funding: 'wallet', status: 'UNKNOWN', errorCode: code, walletPlan: {},
+      journal: [{ kind: 'chain-submit' }, { kind: 'miner-post', path: '/session/open' }] };
+    const h = await harness({ initialRuns: [run] }); await h.elements.get('history-list').children[0].listeners.click();
+    assert.match(h.elements.get('run-explanation').textContent, reason);
+    assert.doesNotMatch(h.elements.get('run-explanation').textContent, /\(HTTP|was refunded|Payment finalized|Nothing was sent/);
+    assert.equal(h.elements.get('run-status').textContent, 'Wallet outcome unknown');
+    assert.equal(h.elements.get('prepare-task').disabled, false); assert.equal(run.status, 'UNKNOWN');
+    assert.equal(h.calls.length, 1); h.app.dispose();
+  }
+});
+
 test('old wallet history does not block connection or a large independently reviewed amount', async () => {
   const address = '5'.repeat(48); const old = { ...baseRun, id: 'old-wallet-run', funding: 'wallet', status: 'UNKNOWN' };
   const h = await harness({ initialRuns: [old], spendingFrozen: true, injectedWeb3: {

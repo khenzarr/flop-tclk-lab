@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { AgentService } from '../agent/service.mjs';
-import { classifyWalletFailure, WalletService } from '../agent/wallet-service.mjs';
+import { classifyWalletFailure, WalletService, walletView } from '../agent/wallet-service.mjs';
 import { TESTNET_GENESIS } from '../agent/gateway.mjs';
 
 const address = `5${'A'.repeat(47)}`; const miner = `5${'B'.repeat(47)}`;
@@ -126,6 +126,40 @@ test('classification terminates on cycles and ignores getters, unknown strings a
   const aggregate = new AggregateError(Array.from({ length: 100 }, () => new Error('PRIVATE_ARRAY')), 'PRIVATE_AGGREGATE');
   aggregate.errors[99] = new Error('WALLET_ACCOUNT_NONCE_CHANGED');
   assert.deepEqual(classifyWalletFailure(aggregate), { code: 'WALLET_EXECUTION_REFUSED' });
+});
+
+test('the primary miner error outranks blocked recovery and exposes only a valid phase and HTTP status', () => {
+  const code = 'WALLET_MINER_HTTP_REFUSED'; const blocked = new Error('WALLET_AUTOMATIC_RECOVERY_REFUSED');
+  const primary = Object.assign(new Error(code), { minerPhase: 'open', minerHttpStatus: 409, responseBody: 'PRIVATE_RESPONSE', auth: 'PRIVATE_AUTH' });
+  const wrapped = new Error('PRIVATE_WRAPPER', { cause: new AggregateError([primary, blocked], 'PRIVATE_AGGREGATE') });
+  assert.deepEqual(classifyWalletFailure(wrapped), { code, minerPhase: 'open', minerHttpStatus: 409 });
+  const malformed = new Error('WALLET_MINER_OPEN_FAILED', { cause: new SyntaxError('PRIVATE_JSON') });
+  assert.deepEqual(classifyWalletFailure(new AggregateError([malformed, blocked])), { code: 'WALLET_MINER_OPEN_FAILED', minerPhase: 'open' });
+  for (const [minerPhase, minerHttpStatus] of [['PRIVATE_PATH', 409], ['open', '409'], ['open', 399], ['open', 600], ['open', 409.5]]) {
+    const invalid = Object.assign(new Error(code), { minerPhase, minerHttpStatus });
+    assert.deepEqual(classifyWalletFailure(invalid), { code });
+    const view = walletView({ id: 'fixture', errorCode: code, minerPhase, minerHttpStatus });
+    assert.equal(view.minerPhase, undefined); assert.equal(view.minerHttpStatus, undefined);
+  }
+  let touched = 0; const getter = new Error(code);
+  for (const key of ['minerPhase', 'minerHttpStatus']) Object.defineProperty(getter, key, { get() { touched++; throw new Error('PRIVATE_GETTER'); } });
+  assert.deepEqual(classifyWalletFailure(getter), { code }); assert.equal(touched, 0);
+});
+
+test('a primary miner refusal is durable after submission without changing or replaying the unknown payment', async () => {
+  const failure = Object.assign(new Error('WALLET_MINER_HTTP_REFUSED'), { minerPhase: 'open', minerHttpStatus: 409, privateDiagnostic: 'PRIVATE_RESPONSE' });
+  const h = await harness({ failAfterChain: true, afterChainError: new AggregateError([failure, new Error('WALLET_AUTOMATIC_RECOVERY_REFUSED')]) });
+  try {
+    const run = await h.wallet.prepare(draft()); const result = await approve(h, run);
+    assert.equal(result.status, 'UNKNOWN'); assert.equal(result.errorCode, 'WALLET_MINER_HTTP_REFUSED');
+    assert.equal(result.minerPhase, 'open'); assert.equal(result.minerHttpStatus, 409);
+    assert.deepEqual((await h.service.store.read(run.id)).journal, result.journal);
+    const checked = await h.restart().reconcile({ id: run.id });
+    assert.equal(checked.status, 'UNKNOWN'); assert.equal(checked.minerHttpStatus, 409);
+    assert.equal((await h.service.status()).spendingFrozen, false);
+    assert.deepEqual([h.calls.signature, h.calls.chain, h.calls.post], [1, 1, 0]);
+    assert.doesNotMatch(JSON.stringify(await h.service.status()), /PRIVATE_|privateDiagnostic|responseBody/);
+  } finally { await h.cleanup(); }
 });
 
 test('fee estimates escape wrapped failures only as bounded positive integers on the exact code', () => {
