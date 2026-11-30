@@ -1,0 +1,113 @@
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { Readable } from 'node:stream';
+import { test } from 'node:test';
+import { createMinerFetch, normalizeMinerEndpoint } from '../agent/wallet-network.mjs';
+
+const ENDPOINT = 'https://miner.example';
+const PUBLIC = { address: '8.8.8.8', family: 4 };
+
+function harness({ answers = [PUBLIC], status = 200, headers = {}, chunks = ['{"fixture":true}'], stalled = false } = {}) {
+  const calls = []; let resolutions = 0;
+  const resolver = async (_host, options) => { resolutions += 1; assert.equal(options.all, true); return answers; };
+  const requester = (options, callback) => {
+    const req = new EventEmitter();
+    req.destroy = () => {};
+    req.end = body => {
+      calls.push({ options, body });
+      if (stalled) return;
+      queueMicrotask(() => {
+        const response = Readable.from(chunks.map(chunk => Buffer.from(chunk)));
+        response.statusCode = status; response.headers = headers; callback(response);
+      });
+    };
+    return req;
+  };
+  return { calls, resolver, requester, resolutions: () => resolutions };
+}
+
+test('miner endpoint accepts only a root HTTPS origin and rejects special-use IP literals', () => {
+  assert.equal(normalizeMinerEndpoint('https://MINER.example:443/'), ENDPOINT);
+  assert.equal(normalizeMinerEndpoint('https://8.8.8.8:8443'), 'https://8.8.8.8:8443');
+  assert.equal(normalizeMinerEndpoint('https://[2606:4700:4700::1111]'), 'https://[2606:4700:4700::1111]');
+  for (const value of ['http://miner.example', 'https://user:pass@miner.example', `${ENDPOINT}/session`, `${ENDPOINT}?`, `${ENDPOINT}#x`,
+    'https://miner.example\\private', ' https://miner.example', 'https://localhost/', 'https://0x7f000001',
+    ...['0.0.0.0', '10.1.2.3', '100.64.0.1', '127.0.0.1', '169.254.169.254', '172.16.0.1', '192.168.0.1', '192.0.0.9',
+      '192.0.2.1', '192.88.99.1', '198.18.0.1', '198.51.100.1', '203.0.113.1', '224.0.0.1', '255.255.255.255'].map(ip => `https://${ip}`),
+    ...['::', '::1', '::ffff:127.0.0.1', '::ffff:8.8.8.8', 'fe80::1', 'fc00::1', 'ff02::1', '2001:db8::1', '2001::1', '2002:7f00:1::', '3fff::1'].map(ip => `https://[${ip}]`)]) {
+    assert.throws(() => normalizeMinerEndpoint(value), /MINER_ENDPOINT_REFUSED/, value);
+  }
+});
+
+test('every DNS answer must be public, including IPv4 mapped IPv6 and mixed answers', async () => {
+  for (const answers of [[], [{ address: '127.0.0.1', family: 4 }], [PUBLIC, { address: '10.0.0.1', family: 4 }],
+    [{ address: '::ffff:169.254.169.254', family: 6 }], [{ address: '8.8.8.8', family: 6 }], [{ address: 'not an address', family: 4 }]]) {
+    const h = harness({ answers }); const fetcher = createMinerFetch(ENDPOINT, h);
+    await assert.rejects(() => fetcher(`${ENDPOINT}/session/info`), /MINER_DNS_REFUSED/);
+    assert.equal(h.calls.length, 0);
+  }
+});
+
+test('validated DNS is pinned to the request socket while TLS retains the hostname', async () => {
+  const h = harness(); const fetcher = createMinerFetch(ENDPOINT, h);
+  const response = await fetcher(`${ENDPOINT}/session/info`);
+  assert.deepEqual(await response.json(), { fixture: true });
+  assert.equal(h.resolutions(), 1); assert.equal(h.calls.length, 1);
+  const { options } = h.calls[0];
+  assert.equal(options.hostname, 'miner.example'); assert.equal(options.servername, 'miner.example');
+  assert.equal(options.rejectUnauthorized, true); assert.equal(options.agent, false);
+  assert.equal(options.headers['accept-encoding'], 'identity');
+  options.lookup('miner.example', {}, (error, address, family) => { assert.equal(error, null); assert.equal(address, PUBLIC.address); assert.equal(family, 4); });
+  options.lookup('miner.example', { all: true }, (error, answers) => { assert.equal(error, null); assert.deepEqual(answers, [PUBLIC]); });
+  assert.equal(h.resolutions(), 1);
+});
+
+test('miner fetch is read-only by default and rejects arbitrary origin/path/method/header expansion', async () => {
+  const h = harness(); const fetcher = createMinerFetch(ENDPOINT, h);
+  for (const [url, options] of [
+    ['https://attacker.example/session/info', {}], [`${ENDPOINT}/session/info?x=1`, {}], [`${ENDPOINT}/session/info#x`, {}],
+    [`${ENDPOINT}/session/unknown`, {}], [`${ENDPOINT}/session/open`, { method: 'POST', body: '{}' }],
+    [`${ENDPOINT}/session/info`, { method: 'PUT' }], [`${ENDPOINT}/session/info`, { headers: { Host: 'localhost' } }],
+    [`${ENDPOINT}/session/info`, { headers: { Cookie: 'fixture' } }], [`${ENDPOINT}/session/info`, { redirect: 'follow' }],
+    [`${ENDPOINT}/session/info`, { credentials: 'include' }], [`${ENDPOINT}/session/info`, { body: '{}' }],
+  ]) await assert.rejects(() => fetcher(url, options), /MINER_REQUEST_REFUSED/);
+  assert.equal(h.calls.length, 0); assert.equal(h.resolutions(), 0);
+});
+
+test('explicit write transport permits only the SDK session paths and a bounded inert body', async () => {
+  const h = harness(); const fetcher = createMinerFetch(ENDPOINT, { ...h, allowPost: true });
+  for (const path of ['open', 'turn', 'ack', 'checkpoint', 'close']) {
+    await fetcher(`${ENDPOINT}/session/${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+  }
+  assert.equal(h.calls.length, 5); assert.equal(h.calls[0].body.toString(), '{}');
+  assert.equal(h.calls[0].options.headers['content-length'], '2');
+  await assert.rejects(() => fetcher(`${ENDPOINT}/session/prepare-retirement`, { method: 'POST', body: '{}' }), /MINER_REQUEST_REFUSED/);
+  await assert.rejects(() => fetcher(`${ENDPOINT}/session/turn`, { method: 'POST', body: 'x'.repeat(256 * 1024 + 1) }), /MINER_REQUEST_TOO_LARGE/);
+  assert.equal(h.calls.length, 5);
+});
+
+test('redirects, oversized or encoded responses never reach an SDK caller', async () => {
+  for (const fixture of [{ status: 302, headers: { location: 'https://127.0.0.1/private' }, error: 'MINER_REDIRECT_REFUSED' },
+    { headers: { 'content-length': String(2 * 1024 * 1024 + 1) }, error: 'MINER_RESPONSE_TOO_LARGE' },
+    { chunks: ['x'.repeat(1024 * 1024), 'x'.repeat(1024 * 1024 + 1)], error: 'MINER_RESPONSE_TOO_LARGE' },
+    { headers: { 'content-encoding': 'gzip' }, error: 'MINER_RESPONSE_TOO_LARGE' }]) {
+    const h = harness(fixture); const fetcher = createMinerFetch(ENDPOINT, h);
+    await assert.rejects(() => fetcher(`${ENDPOINT}/session/info`), new RegExp(fixture.error));
+    assert.equal(h.calls.length, 1);
+  }
+});
+
+test('abort and timeout stop waiting without retry or alternate DNS resolution', async () => {
+  const h = harness({ stalled: true }); const controller = new AbortController();
+  const fetcher = createMinerFetch(ENDPOINT, { ...h, timeoutMs: 100 });
+  const pending = fetcher(`${ENDPOINT}/session/info`, { signal: controller.signal });
+  await new Promise(resolve => setImmediate(resolve)); controller.abort();
+  await assert.rejects(() => pending, /MINER_REQUEST_ABORTED/);
+  assert.equal(h.calls.length, 1); assert.equal(h.resolutions(), 1);
+  const timeout = harness({ stalled: true });
+  await assert.rejects(() => createMinerFetch(ENDPOINT, { ...timeout, timeoutMs: 100 })(`${ENDPOINT}/session/info`), /MINER_REQUEST_ABORTED/);
+  assert.equal(timeout.calls.length, 1);
+  const dns = harness();
+  await assert.rejects(() => createMinerFetch(ENDPOINT, { ...dns, resolver: () => new Promise(() => {}), timeoutMs: 100 })(`${ENDPOINT}/session/info`), /MINER_REQUEST_ABORTED/);
+  assert.equal(dns.calls.length, 0);
+});

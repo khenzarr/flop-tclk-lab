@@ -26,9 +26,12 @@ spawnAllowed.add(join('blackbox','agent','start.mjs'));
 // its browser client, and focused connector tests. Real execution remains
 // terminal-approved inside the connector and has no browser custody access.
 const networkAllowed=new Set([join('web','dev-server.mjs'),join('web','connector-client.js'),join('web','tests','hub-flight-record.test.mjs'),join('web','tests','workload-w1-flow.test.mjs'),join('blackbox','hub','connector.mjs'),join('blackbox','workloads','transcript-validation','import.js'),join('blackbox','tests','connector-production-origin.test.mjs'),join('blackbox','tests','deal-hub-v1.test.mjs'),join('blackbox','tests','identity-hub.test.mjs'),join('blackbox','tests','workload-w2.test.mjs'),join('blackbox','tests','workload-w2-terminal-retry.test.mjs')]);
-// Paid inference is limited to the official Testnet gateway; the browser calls only localhost.
+// Paid inference uses the official Testnet gateway or a guarded public-miner transport.
+// Chain access stays in the Testnet-pinned SDK adapter; the browser calls only localhost.
 networkAllowed.add(join('blackbox','agent','gateway.mjs'));
 networkAllowed.add(join('blackbox','agent','http.mjs'));
+networkAllowed.add(join('blackbox','agent','wallet-network.mjs'));
+networkAllowed.add(join('blackbox','agent','wallet-sdk.mjs'));
 networkAllowed.add(join('web','agent-app.js'));
 networkAllowed.add(join('blackbox','tests','agent-runner.test.mjs'));
 networkAllowed.add(join('blackbox','tests','agent-connector.test.mjs'));

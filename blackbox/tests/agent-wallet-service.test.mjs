@@ -1,0 +1,243 @@
+import assert from 'node:assert/strict';
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { AgentService } from '../agent/service.mjs';
+import { WalletService } from '../agent/wallet-service.mjs';
+import { TESTNET_GENESIS } from '../agent/gateway.mjs';
+
+const address = `5${'A'.repeat(47)}`; const miner = `5${'B'.repeat(47)}`;
+const endpoint = 'https://miner.example'; const signature = `0x${'11'.repeat(65)}`;
+const digest = text => createHash('sha256').update(text).digest('hex');
+const later = () => new Promise(resolve => setImmediate(resolve));
+async function until(action, predicate) { let value; for (let i = 0; i < 300; i++) { value = await action(); if (predicate(value)) return value; await new Promise(resolve => setTimeout(resolve, 10)); } throw new Error(`Fixture state did not arrive: ${JSON.stringify(value)}`); }
+const draft = changes => ({ requestId: randomUUID(), task: 'custom', input: 'Explain a public test change.', model: 'fixture/model',
+  maxCostFlop: '0.1', feeAllowanceFlop: '0.01', miner, endpoint, ...changes });
+
+async function harness(options = {}) {
+  const root = await mkdtemp(join(tmpdir(), 'wallet-service-fixture-')); const calls = { prepare: 0, signature: 0, chain: 0, post: 0, reconcile: 0, dispose: 0 };
+  let now = Date.parse('2026-11-30T08:00:00Z'); let lastPlan;
+  const adapter = {
+    async account(account) { if (options.account) return options.account(account); return { address: account, freeRaw: '1000000000000000000', spendableRaw: '1000000000000000000', finalizedBlock: '123', genesisHash: TESTNET_GENESIS, specVersion: 1014040 }; },
+    async prepare(value, hooks) {
+      calls.prepare++;
+      const intent = { sessionSeed: `0x${'a1'.repeat(32)}`, agent: value.address, miner, channelId: `0x${'c1'.repeat(32)}`, nonce: '9007199254740999' };
+      await hooks.saveIntent(intent);
+      const plan = { agentAddress: value.address, miner, endpoint, model: value.model, genesisHash: TESTNET_GENESIS, channelId: intent.channelId, nonce: intent.nonce,
+        escrowRaw: value.maxCostRaw, feeAllowanceRaw: value.maxFeeRaw, feeEstimateRaw: '1', callHex: '0x010203', promptSha256: digest(value.prompt), specVersion: 1014040, ...options.plan };
+      lastPlan = plan;
+      if (options.prepared) await options.prepared();
+      return { plan, async execute() {
+        await hooks.beforeWrite('wallet-sign'); calls.signature++;
+        const signed = await hooks.signPayload({ address: value.address, genesisHash: TESTNET_GENESIS, method: plan.callHex, era: '0x8500', tip: '0x00', ...options.payload });
+        assert.equal(signed.signature, signature);
+        await hooks.beforeWrite('chain-submit', { txHash: `0x${'12'.repeat(32)}` }); calls.chain++;
+        if (options.failAfterChain) throw new Error('SECRET ambiguous network details');
+        for (const path of ['/session/open', '/session/turn', '/session/ack', '/session/checkpoint', '/session/close']) { await hooks.beforeWrite('miner-post', { path }); calls.post++; }
+        await hooks.saveVerified({ output: '0x01' }, { agentReceiptSig: '0x02' });
+        if (options.duplicatePost) await hooks.beforeWrite('miner-post', { path: '/session/turn' });
+        return { reply: 'Fixture verified reply.', settlementVerification: 'FINALIZED_EXACT', observation: { kind: 'SETTLED', txHash: `0x${'d1'.repeat(32)}` } };
+      }, async dispose() { calls.dispose++; if (options.disposeError) throw new Error('Fixture cleanup failure'); } };
+    },
+    async reconcile() { calls.reconcile++; return options.observation ?? { kind: 'UNKNOWN', settlementVerification: 'NOT_VERIFIED' }; },
+  };
+  const gateway = { async status() { return { ready: true, reason: 'READY', models: [{ id: 'fixture/model' }] }; } };
+  const service = new AgentService({ root, walletAdapter: adapter, gateway, now: () => now });
+  const wallet = service.wallet; await wallet.connect({ address, source: 'talisman' });
+  return { root, calls, adapter, service, wallet, advance: ms => { now += ms; }, get plan() { return lastPlan; },
+    restart: () => new WalletService({ store: service.store, adapter, now: () => now }),
+    async cleanup() { for (const request of wallet.signatures.values()) { clearTimeout(request.timer); request.reject(new Error('Fixture cleanup')); } await later(); await rm(root, { recursive: true, force: true }); } };
+}
+async function approve(h, run) {
+  const starting = await h.wallet.run({ id: run.id, approvalHash: run.approvalHash }); assert.equal(starting.status, 'WALLET_RUNNING');
+  const waiting = await until(() => h.wallet.progress({ id: run.id }), value => Boolean(value.pendingSignature));
+  await h.wallet.sign({ id: run.id, requestId: waiting.pendingSignature.requestId, signature });
+  return until(() => h.wallet.progress({ id: run.id }), value => ['COMPLETE', 'UNKNOWN', 'REJECTED'].includes(value.status));
+}
+
+test('wallet connection and idempotent exact preview perform zero signature, chain or miner writes', async () => {
+  const h = await harness();
+  try {
+    const input = draft(); const one = await h.wallet.prepare(input); const two = await h.wallet.prepare(input);
+    assert.equal(one.id, two.id); assert.equal(h.calls.prepare, 1); assert.equal(one.walletPlan.nonce, '9007199254740999');
+    assert.equal(h.calls.signature + h.calls.chain + h.calls.post, 0);
+    const stored = await h.service.store.read(one.id); assert.ok(stored.privateIntent.sessionSeed);
+    assert.doesNotMatch(JSON.stringify(one), /sessionSeed|privateIntent|privateClaim/);
+    assert.doesNotMatch(JSON.stringify(await h.service.status()), /sessionSeed|privateIntent/);
+    await assert.rejects(h.wallet.prepare({ ...input, input: 'Different' }), /TASK_ID_CONFLICT/);
+  } finally { await h.cleanup(); }
+});
+
+test('insufficient escrow exposes only the bounded public minimum and never raises an amount', async () => {
+  const h = await harness();
+  try {
+    h.adapter.prepare = async () => { throw Object.assign(new Error('WALLET_ESCROW_TOO_LOW'),
+      { minimumEscrowRaw: '20000000000000000', fixtureSecret: 'must-not-leak' }); };
+    await assert.rejects(h.wallet.prepare(draft()), error => {
+      assert.equal(error.message, 'WALLET_ESCROW_TOO_LOW'); assert.equal(error.minimumEscrowRaw, '20000000000000000');
+      assert.equal(error.fixtureSecret, undefined); return true;
+    });
+    assert.equal(h.calls.signature + h.calls.chain + h.calls.post, 0);
+    assert.equal((await h.service.store.list())[0].maxCostFlop, '0.1');
+  } finally { await h.cleanup(); }
+});
+
+test('wallet exact approval journals before one signer, one chain submission and each miner phase', async () => {
+  const h = await harness();
+  try {
+    const run = await h.wallet.prepare(draft()); const completed = await approve(h, run);
+    assert.equal(completed.status, 'COMPLETE'); assert.equal(completed.settlementVerification, 'FINALIZED_EXACT');
+    assert.equal(completed.rewardStatus, 'NOT_VERIFIED');
+    assert.deepEqual([h.calls.signature, h.calls.chain, h.calls.post], [1, 1, 5]);
+    assert.deepEqual(completed.journal.map(item => item.kind), ['wallet-sign', 'chain-submit', ...Array(5).fill('miner-post')]);
+    await assert.rejects(h.wallet.run({ id: run.id, approvalHash: run.approvalHash }), /RUN_ALREADY_ATTEMPTED/);
+    assert.doesNotMatch(JSON.stringify(completed), /sessionSeed|privateClaim|agentReceiptSig/);
+  } finally { await h.cleanup(); }
+});
+
+test('wrong approval, changed stored plan and expiry all refuse before any wallet signature', async () => {
+  const h = await harness();
+  try {
+    const run = await h.wallet.prepare(draft());
+    await assert.rejects(h.wallet.run({ id: run.id, approvalHash: 'wrong' }), /WALLET_APPROVAL_CHANGED/);
+    h.advance(300001); const expired = await h.wallet.run({ id: run.id, approvalHash: run.approvalHash });
+    assert.equal(expired.status, 'CANCELED'); assert.equal(h.calls.signature, 0);
+    const next = await h.wallet.prepare(draft());
+    await h.wallet.update(next.id, stored => { stored.walletPlan.callHex = '0xff'; });
+    await assert.rejects(h.wallet.run({ id: next.id, approvalHash: next.approvalHash }), /WALLET_APPROVAL_CHANGED/);
+    assert.equal(h.calls.signature + h.calls.chain + h.calls.post, 0);
+  } finally { await h.cleanup(); }
+});
+
+test('unknown submitted wallet work survives restart and freezes gateway and wallet replacement spending', async () => {
+  const h = await harness({ failAfterChain: true });
+  try {
+    const run = await h.wallet.prepare(draft()); const unknown = await approve(h, run);
+    assert.equal(unknown.status, 'UNKNOWN'); assert.equal(unknown.errorCode, 'WALLET_RECOVERY_REQUIRED');
+    assert.equal((await h.service.status()).spendingFrozen, true);
+    h.service.configure({ apiKey: 'fixture-only-key' });
+    await assert.rejects(h.service.prepare(draft()), /CHECK_PENDING_PAYMENT/);
+    await assert.rejects(h.wallet.prepare(draft()), /CHECK_PENDING_PAYMENT/);
+    const restarted = h.restart(); const checked = await restarted.reconcile({ id: run.id });
+    assert.equal(checked.status, 'UNKNOWN'); assert.equal(h.calls.chain, 1); assert.equal(h.calls.post, 0);
+  } finally { await h.cleanup(); }
+});
+
+test('bare closed or unknown event evidence never unlocks spending, exact refund may', async () => {
+  const h = await harness({ failAfterChain: true, observation: { kind: 'CLOSED', settlementVerification: 'FINALIZED_EXACT' } });
+  try {
+    const run = await h.wallet.prepare(draft()); await approve(h, run);
+    const restarted = h.restart(); assert.equal((await restarted.reconcile({ id: run.id })).status, 'UNKNOWN');
+    h.adapter.reconcile = async () => ({ kind: 'REFUNDED', settlementVerification: 'FINALIZED_EXACT', channelId: run.walletPlan.channelId });
+    assert.equal((await restarted.reconcile({ id: run.id })).status, 'REFUNDED');
+    assert.equal(h.calls.signature, 1); assert.equal(h.calls.chain, 1);
+  } finally { await h.cleanup(); }
+});
+
+test('finalized settlement recovered without an answer never claims complete inference', async () => {
+  const h = await harness({ failAfterChain: true });
+  try {
+    const run = await h.wallet.prepare(draft()); await approve(h, run);
+    const before = { signature: h.calls.signature, chain: h.calls.chain, post: h.calls.post };
+    h.adapter.reconcile = async () => ({ kind: 'SETTLED', settlementVerification: 'FINALIZED_EXACT', channelId: run.walletPlan.channelId });
+    const recovered = await h.restart().reconcile({ id: run.id });
+    assert.equal(recovered.status, 'PAYMENT_REPORTED'); assert.equal(recovered.output, undefined);
+    assert.equal(recovered.settlementVerification, 'FINALIZED_EXACT'); assert.equal(recovered.receiptStatus, 'settled');
+    assert.equal((await h.service.status()).spendingFrozen, false);
+    assert.deepEqual({ signature: h.calls.signature, chain: h.calls.chain, post: h.calls.post }, before);
+  } finally { await h.cleanup(); }
+});
+
+test('wallet cancellation is durable, idempotent and cannot cancel an attempted session', async () => {
+  const h = await harness({ disposeError: true });
+  try {
+    const run = await h.wallet.prepare(draft());
+    assert.equal((await h.wallet.cancel({ id: run.id })).status, 'CANCELED');
+    assert.equal((await h.wallet.cancel({ id: run.id })).status, 'CANCELED');
+    assert.equal((await h.restart().progress({ id: run.id })).status, 'CANCELED');
+    assert.equal(h.calls.signature + h.calls.post, 0);
+    const next = await h.wallet.prepare(draft()); await approve(h, next);
+    await assert.rejects(h.wallet.cancel({ id: next.id }), /WALLET_RECOVERY_REQUIRED/);
+  } finally { await h.cleanup(); }
+});
+
+test('refusing wallet signature sends no chain transaction, miner POST or replacement', async () => {
+  const h = await harness();
+  try {
+    const run = await h.wallet.prepare(draft()); await h.wallet.run({ id: run.id, approvalHash: run.approvalHash });
+    const waiting = await until(() => h.wallet.progress({ id: run.id }), value => Boolean(value.pendingSignature));
+    await assert.rejects(h.wallet.sign({ id: run.id, requestId: 'wrong', signature }), /WALLET_SIGNATURE_REFUSED/);
+    await h.wallet.sign({ id: run.id, requestId: waiting.pendingSignature.requestId, rejected: true });
+    const terminal = await until(() => h.wallet.progress({ id: run.id }), value => value.status === 'REJECTED');
+    assert.equal(terminal.errorCode, 'WALLET_SIGNATURE_REFUSED'); assert.equal(h.calls.chain + h.calls.post, 0); assert.equal(h.calls.prepare, 1);
+  } finally { await h.cleanup(); }
+});
+
+test('signature request with wrong account, method or genesis never reaches wallet bridge', async () => {
+  for (const payload of [{ address: miner }, { method: '0xff' }, { genesisHash: `0x${'00'.repeat(32)}` }]) {
+    const h = await harness({ payload });
+    try {
+      const run = await h.wallet.prepare(draft()); await h.wallet.run({ id: run.id, approvalHash: run.approvalHash });
+      const terminal = await until(() => h.wallet.progress({ id: run.id }), value => value.status === 'REJECTED');
+      assert.equal(terminal.pendingSignature, undefined); assert.equal(h.calls.chain + h.calls.post, 0);
+    } finally { await h.cleanup(); }
+  }
+});
+
+test('arbitrary custody fields and private endpoints are refused without preparing', async () => {
+  const h = await harness();
+  try {
+    for (const input of [draft({ keystore: 'C:/secret' }), draft({ endpoint: 'http://127.0.0.1:8645' }), draft({ feeAllowanceFlop: '1e2' })]) await assert.rejects(h.wallet.prepare(input));
+    await assert.rejects(h.wallet.connect({ address, source: 'talisman', seed: 'forbidden' }), /WALLET_REQUEST_INVALID/);
+    assert.equal(h.calls.prepare, 0); assert.equal(h.calls.signature + h.calls.chain + h.calls.post, 0);
+  } finally { await h.cleanup(); }
+});
+
+test('daily budget includes wallet escrow and fee allowance when switching to gateway mode', async () => {
+  const h = await harness();
+  try {
+    const run = await h.wallet.prepare(draft({ maxCostFlop: '0.9', feeAllowanceFlop: '0.1' })); await approve(h, run);
+    h.service.configure({ apiKey: 'fixture-only-key' });
+    const next = await h.service.prepare(draft({ maxCostFlop: '0.01' }));
+    h.service.gateway.validateAccess = async () => {};
+    await assert.rejects(h.service.run({ id: next.id }), /DAILY_BUDGET_REACHED/);
+  } finally { await h.cleanup(); }
+});
+
+test('restart cannot resume an unsigned preview or allocate its replacement automatically', async () => {
+  const h = await harness();
+  try {
+    const run = await h.wallet.prepare(draft()); const restarted = h.restart();
+    await restarted.disconnect({}); restarted.selected = { address, source: 'talisman' };
+    assert.equal((await restarted.run({ id: run.id, approvalHash: run.approvalHash })).status, 'CANCELED');
+    assert.equal(h.calls.prepare, 1); assert.equal(h.calls.signature + h.calls.chain + h.calls.post, 0);
+  } finally { await h.cleanup(); }
+});
+
+test('late account read cannot undo disconnect or replace an account while its preview is active', async () => {
+  const h = await harness();
+  try {
+    let finish; h.adapter.account = () => new Promise(resolve => { finish = resolve; });
+    const connecting = h.wallet.connect({ address: miner, source: 'talisman' }); await until(async () => typeof finish, value => value === 'function');
+    await h.wallet.disconnect({}); finish({ address: miner, genesisHash: TESTNET_GENESIS });
+    await assert.rejects(connecting, /WALLET_NOT_CONNECTED/); assert.equal(h.wallet.connection().connected, false);
+    h.wallet.selected = { address, source: 'talisman' };
+    finish = null; const second = h.wallet.connect({ address: miner, source: 'talisman' }); await until(async () => typeof finish, value => value === 'function');
+    const run = await h.wallet.prepare(draft()); finish({ address: miner, genesisHash: TESTNET_GENESIS });
+    await assert.rejects(second, /WALLET_BUSY/); assert.equal(h.wallet.selected.address, address);
+    await h.wallet.cancel({ id: run.id });
+  } finally { await h.cleanup(); }
+});
+
+test('cancel while preparation is pending preserves CANCELED after its late result', async () => {
+  let release; const waiting = new Promise(resolve => { release = resolve; }); const h = await harness({ prepared: () => waiting });
+  try {
+    const pending = h.wallet.prepare(draft());
+    const run = await until(async () => (await h.service.store.list())[0], value => value?.privateIntent);
+    await h.wallet.cancel({ id: run.id }); release();
+    await assert.rejects(pending, /WALLET_PREVIEW_EXPIRED/);
+    assert.equal((await h.service.store.read(run.id)).status, 'CANCELED'); assert.equal(h.calls.chain + h.calls.post, 0);
+  } finally { release(); await h.cleanup(); }
+});

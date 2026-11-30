@@ -1,4 +1,21 @@
 .agent-workspace { --agent-ease: cubic-bezier(.22,.8,.25,1); background: radial-gradient(ellipse at 78% 9%, #65421b1a, transparent 38%), #090a08; font-size: 1rem; isolation: isolate; }
+.agent-funding { display: flex; align-items: center; justify-content: space-between; gap: 20px; margin: 28px 0 14px; }
+.agent-funding .section-kicker { margin-bottom: 6px; font-size: .75rem; }
+.agent-funding h2 { font-size: 1.4rem; }
+.agent-funding-tabs { display: flex; gap: 5px; padding: 4px; border: 1px solid var(--line); border-radius: 10px; background: #10150c; }
+.agent-funding-tabs button { padding: 11px 18px; border: 1px solid transparent; border-radius: 7px; background: transparent; cursor: pointer; color: var(--muted); font-size: .875rem; }
+.agent-funding-tabs button[aria-pressed="true"] { border-color: #957140; background: #332817; color: var(--amber-soft); }
+.agent-wallet-setup { margin-bottom: 26px; }
+.agent-wallet-connect { display: flex; align-items: end; gap: 12px; margin-top: 20px; }
+.agent-wallet-connect label { flex: 1; }
+.agent-wallet-setup select, .agent-wallet-setup input { margin-top: 8px; }
+.agent-wallet-setup > label { display: block; margin-block: 20px; }
+.agent-wallet-target { margin-top: 22px; padding-top: 18px; border-top: 1px solid var(--line); }
+.agent-wallet-target summary { cursor: pointer; font-size: .9375rem; }
+.agent-wallet-fields { display: grid; gap: 18px; margin: 20px 0; }
+.agent-wallet-fields input { margin-top: 8px; }
+.agent-wallet-fields .agent-help { display: block; }
+@media (max-width: 560px) { .agent-funding { flex-direction: column; align-items: stretch; }.agent-funding-tabs button { flex: 1; }.agent-wallet-connect { flex-direction: column; align-items: stretch; } }
 .agent-workspace .ambient-grid { opacity: .26; background-size: 84px 84px; }
 .agent-workspace .ambient-grid::after { top: -10rem; right: 8%; opacity: .8; }
 .agent-header { width: min(1320px, calc(100% - 64px)); height: 84px; border-color: #ffffff0d; }

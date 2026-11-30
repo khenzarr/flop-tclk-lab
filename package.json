@@ -3,7 +3,9 @@
   "private": true,
   "type": "module",
   "packageManager": "pnpm@11.25.0",
-  "engines": { "node": ">=22" },
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "agent": "node blackbox/agent/start.mjs",
     "test": "node --test blackbox/tests/*.test.mjs",
@@ -45,6 +47,10 @@
     "typecheck": "node blackbox/typecheck.mjs"
   },
   "dependencies": {
-    "@flop-labs/client": "0.2.2"
+    "@flop-labs/client": "0.2.2",
+    "@flop-labs/sdk": "0.14.0",
+    "@polkadot/api": "17.0.2",
+    "@polkadot/util": "14.0.3",
+    "@polkadot/util-crypto": "14.0.3"
   }
 }

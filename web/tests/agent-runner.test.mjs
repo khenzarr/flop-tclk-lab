@@ -18,7 +18,7 @@ function element(tag = 'div') {
 }
 const submitEvent = () => ({ preventDefault() {} });
 
-async function harness({ paired = true, credentialConfigured = true, runResponse, configureResponse, initialRuns = [], spendingFrozen = false, prepareError, statusError, savedSession, hash, reducedMotion = false } = {}) {
+async function harness({ paired = true, credentialConfigured = true, runResponse, configureResponse, initialRuns = [], spendingFrozen = false, prepareError, statusError, savedSession, hash, reducedMotion = false, injectedWeb3 = {}, walletRequest } = {}) {
   const elements = new Map(Array.from(markup.matchAll(/id="([^"]+)"/g), ([, id]) => [id, element()]));
   const presets = ['custom', 'release-summary', 'explain-log'].map(task => { const node = element('button'); node.dataset.task = task; return node; });
   const body = element('body'); const scrolls = [];
@@ -34,7 +34,8 @@ async function harness({ paired = true, credentialConfigured = true, runResponse
     assert.equal(options.headers.Authorization, `Bearer ${token}`); assert.ok(path.startsWith('/agent/api/'));
     const body = JSON.parse(options.body); calls.push({ path, body });
     let value;
-    if (path.endsWith('/status')) { assert.ok(options.signal instanceof AbortSignal); if (statusError) throw statusError; value = { network: 'FLOP Testnet', phase: 'NOT_VERIFIED', credentialConfigured: credential, gateway: { ready: true }, dailyLimitFlop: '1', spendingFrozen, models: [{ id: model, name: 'Fixture model' }], runs: initialRuns }; }
+    if (path.includes('/wallet') && walletRequest) { value = await walletRequest(path.split('/').at(-1), body); if (value instanceof Response) return value; }
+    else if (path.endsWith('/status')) { assert.ok(options.signal instanceof AbortSignal); if (statusError) throw statusError; value = { network: 'FLOP Testnet', phase: 'NOT_VERIFIED', credentialConfigured: credential, gateway: { ready: true }, dailyLimitFlop: '1', spendingFrozen, models: [{ id: model, name: 'Fixture model' }], runs: initialRuns }; }
     else if (path.endsWith('/configure')) { credential = true; value = configureResponse ?? { credentialConfigured: true }; }
     else if (path.endsWith('/prepare')) { if (prepareError) return { ok: false, status: 409, json: async () => ({ error: prepareError }) }; value = { ...baseRun, ...body }; }
     else if (path.endsWith('/run')) { if (runResponse) return runResponse(body); value = { ...baseRun, status: 'OUTPUT_RECEIVED', output: 'A useful fixture result.' }; }
@@ -44,7 +45,7 @@ async function harness({ paired = true, credentialConfigured = true, runResponse
     return { ok: true, status: 200, json: async () => value };
   };
   elements.get('max-cost').value = '0.01'; elements.get('task-input').value = baseRun.input;
-  const app = createAgentApp({ document, location, history, sessionStorage, fetch: request, crypto: { randomUUID: () => 'fixture-idempotency-key' } });
+  const app = createAgentApp({ document, location, history, sessionStorage, fetch: request, crypto: { randomUUID: () => 'fixture-idempotency-key' }, injectedWeb3 });
   await app.start();
   return { app, body, scrolls, elements, presets, values, calls, replaced, submit: id => elements.get(id).listeners.submit(submitEvent()), click: id => elements.get(id).listeners.click() };
 }
@@ -130,6 +131,19 @@ test('gateway settled metadata is displayed without claiming chain finality or r
   assert.equal(h.elements.get('run-output').hidden, true);
 });
 
+test('a recovered wallet payment shows finalized evidence without inventing a model answer', async () => {
+  const paid = { ...baseRun, funding: 'wallet', status: 'PAYMENT_REPORTED', receiptStatus: 'settled',
+    settlementVerification: 'FINALIZED_EXACT', walletPlan: { channelId: `0x${'a1'.repeat(32)}` } };
+  const h = await harness({ initialRuns: [paid] });
+  await h.elements.get('history-list').children[0].listeners.click();
+  assert.equal(h.elements.get('run-status').textContent, 'Payment finalized · output unavailable');
+  assert.match(h.elements.get('run-explanation').textContent, /exact settlement.*finalized Testnet history.*response was not recovered/);
+  assert.doesNotMatch(h.elements.get('run-explanation').textContent, /gateway reported|not independent chain/);
+  assert.equal(h.elements.get('run-output').hidden, true);
+  assert.equal(h.elements.get('approval-actions').hidden, true);
+  assert.equal(h.calls.length, 1); h.app.dispose();
+});
+
 test('backend error codes become actionable English copy without exposing diagnostics', async () => {
   const h = await harness({ prepareError: 'CHECK_PENDING_PAYMENT' });
   await h.submit('task-form');
@@ -163,7 +177,8 @@ test('Runner setup explains gateway access and identity limits in English with t
   assert.match(markup, /<html lang="en">/);
   assert.match(markup, /Access, identity &amp; rewards/);
   assert.match(markup, /existing issuer-provided FLOP Testnet key/);
-  assert.match(markup, /does not connect a DID key or a chain wallet/);
+  assert.match(markup, /Gateway mode connects a credential, not a DID key or a chain wallet/);
+  assert.match(markup, /id="funding-wallet"/); assert.match(markup, /No gateway API key is needed/);
   assert.match(markup, /does not prove reward credit for your wallet/);
   assert.match(markup, /href="\/agent-guide"/);
   assert.match(markup, /href="https:\/\/x\.com\/khenzarweb3" target="_blank" rel="noopener noreferrer">@khenzarweb3/);
@@ -241,4 +256,64 @@ test('decorative pointer motion batches frames and stops immediately for reduced
   listeners.get('pointermove')({ clientX: 200, clientY: 0, pointerType: 'touch' });
   assert.equal(frames.size, 0);
   dispose(); assert.equal(listeners.size, 0); assert.equal(preferenceChange, null);
+});
+
+test('wallet funding screen connects and reviews without gateway credentials or automatic signing', async () => {
+  const address = '5'.repeat(48); let signs = 0;
+  const walletRun = { ...baseRun, funding: 'wallet', feeAllowanceFlop: '0.01', approvalHash: 'a'.repeat(64),
+    walletPlan: { agentAddress: address, miner: '6'.repeat(48), endpoint: 'https://miner.example', callHex: '0x0102',
+      channelId: `0x${'b'.repeat(64)}`, feeEstimateRaw: '1', escrowRaw: '10000000000000000' } };
+  const h = await harness({ credentialConfigured: false, injectedWeb3: {
+    talisman: { enable: async () => ({ accounts: { get: async () => [{ address, name: 'Fixture wallet' }] },
+      signer: { signPayload: async () => { signs++; return {}; } } }) },
+  }, walletRequest: async (action, body) => {
+    if (action === 'walletConnect') return { connected: true, account: { address: body.address, source: body.source, spendableRaw: '1000000000000000000', genesisHash: 'fixture' } };
+    if (action === 'walletPrepare') return { ...walletRun, ...body };
+    if (action === 'walletCancel') return { ...walletRun, status: 'CANCELED' };
+    throw new Error('Unexpected wallet action');
+  } });
+  await h.click('funding-wallet'); assert.equal(h.elements.get('wallet-setup').hidden, false);
+  assert.equal(h.elements.get('agent-setup').hidden, true); assert.equal(h.elements.get('agent-model').required, false);
+  await h.click('wallet-connect'); assert.equal(h.elements.get('prepare-task').disabled, false);
+  assert.equal(h.elements.get('wallet-account').value, address);
+  h.elements.get('wallet-miner').value = '6'.repeat(48); h.elements.get('wallet-endpoint').value = 'https://miner.example';
+  h.elements.get('wallet-model').value = model; h.elements.get('wallet-fee').value = '0.01';
+  await h.submit('task-form'); assert.equal(h.elements.get('approval-actions').hidden, false);
+  h.elements.get('wallet-account').value = '6'.repeat(48);
+  await h.elements.get('wallet-account').listeners.change();
+  assert.equal(h.elements.get('wallet-account').value, address);
+  assert.equal(h.calls.filter(item => item.path.endsWith('/walletConnect')).length, 1);
+  assert.equal(signs, 0); assert.equal(h.calls.filter(item => item.path.endsWith('/run') || item.path.endsWith('/walletRun')).length, 0);
+  assert.match(h.elements.get('run-facts').children.map(row => row.children.map(node => node.textContent).join(' ')).join(' '), /Escrow.*Fee allowance/);
+  await h.click('wallet-cancel-preview'); assert.equal(h.elements.get('approval-actions').hidden, true);
+  assert.equal(h.calls.filter(item => item.path.endsWith('/walletCancel')).length, 1);
+  h.app.dispose();
+});
+
+test('wallet without a supported extension stays blocked and does not invent an account', async () => {
+  const h = await harness({ credentialConfigured: false });
+  await h.click('funding-wallet'); await h.click('wallet-connect');
+  assert.equal(h.elements.get('prepare-task').disabled, true);
+  assert.match(h.elements.get('agent-message').textContent, /Install Polkadot.js, Talisman or SubWallet/);
+  assert.equal(h.calls.length, 1); h.app.dispose();
+});
+
+test('an insufficient wallet escrow displays the exact minimum without increasing the budget', async () => {
+  const address = '5'.repeat(48);
+  const h = await harness({ credentialConfigured: false, injectedWeb3: {
+    talisman: { enable: async () => ({ accounts: { get: async () => [{ address }] }, signer: { signPayload: async () => assert.fail('No signature during review') } }) },
+  }, walletRequest: async (action, body) => {
+    if (action === 'walletConnect') return { connected: true, account: { address: body.address, source: body.source } };
+    if (action === 'walletPrepare') return new Response(JSON.stringify({ category: 'WALLET_ERROR', code: 'WALLET_ESCROW_TOO_LOW',
+      minimumEscrowRaw: '20000000000000000', privateDiagnostic: 'must-not-leak' }), { status: 409 });
+    throw new Error('Unexpected wallet action');
+  } });
+  await h.click('funding-wallet'); await h.click('wallet-connect');
+  h.elements.get('wallet-model').value = model; h.elements.get('wallet-miner').value = '6'.repeat(48);
+  h.elements.get('wallet-endpoint').value = 'https://miner.example'; h.elements.get('wallet-fee').value = '0.001';
+  await h.submit('task-form');
+  assert.match(h.elements.get('agent-message').textContent, /at least 0.02 FLOP in escrow.*Chain fees are extra/);
+  assert.doesNotMatch(h.elements.get('agent-message').textContent, /must-not-leak/);
+  assert.equal(h.elements.get('max-cost').value, '0.01');
+  assert.equal(h.calls.filter(item => /walletRun|walletSign/.test(item.path)).length, 0); h.app.dispose();
 });

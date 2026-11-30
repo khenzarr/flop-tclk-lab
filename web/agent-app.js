@@ -1,5 +1,8 @@
+import { createWalletController } from './agent-wallet.js';
+
 const SESSION_KEY = 'blackbox-agent-session';
-const API_ACTIONS = new Set(['status', 'configure', 'prepare', 'run', 'stop', 'reconcile']);
+const API_ACTIONS = new Set(['status', 'configure', 'prepare', 'run', 'stop', 'reconcile',
+  'walletConnect', 'walletDisconnect', 'walletPrepare', 'walletRun', 'walletProgress', 'walletSign', 'walletCancel', 'walletReconcile']);
 const TASKS = Object.freeze({
   custom: { title: 'Custom task', label: 'Your task', placeholder: 'For example: Turn these changes into concise release notes for users…' },
   'release-summary': { title: 'Release summary', label: 'Changes or commit notes', placeholder: 'Paste the changes you want summarized…' },
@@ -13,6 +16,11 @@ const STATUS_COPY = Object.freeze({
   UNKNOWN: ['Outcome unknown', 'The request outcome could not be verified. It will not be retried. You can check the existing run for an update.'],
   REJECTED: ['Request rejected', 'This run did not complete. Check access and model availability. No automatic retry was made.'],
   CANCELED: ['Stopped', 'Local waiting or preparation was stopped. This does not undo a submitted operation or mean that a payment was refunded.'],
+  WALLET_PREPARING: ['Checking session', 'Reading Testnet and preparing an exact session preview. No wallet signature or paid request is made.'],
+  WALLET_SIGNING: ['Approve in your wallet', 'Check the exact Testnet transaction in your wallet extension. Refusing it does not trigger another signature request.'],
+  WALLET_RUNNING: ['Wallet session running', 'This approved session can open a channel, request one verified turn and send its payment receipt. It will not start another session automatically.'],
+  COMPLETE: ['Payment finalized', 'The exact session settlement was matched in a finalized Testnet block. Reward attribution remains unverified.'],
+  REFUNDED: ['Refund finalized', 'An exact refund event was matched in finalized Testnet history. Network transaction fees may remain spent.'],
 });
 const ERROR_COPY = Object.freeze({
   PAIRING_REQUIRED: 'Local connection required. Reopen the BLACKBOX Agent launcher.',
@@ -39,6 +47,42 @@ const ERROR_COPY = Object.freeze({
   NETWORK_IDENTITY_UNVERIFIED: 'The connected network could not be verified as FLOP Testnet. The run was not sent.',
   LOCAL_STATE_BUSY: 'The local record is locked. Check the active run; the lock is not removed automatically.',
   RUN_IN_PROGRESS: 'A run is in progress. Wait for its result before changing the access key.',
+  WALLET_EXTENSION_REQUIRED: 'Install Polkadot.js, Talisman or SubWallet in this browser, then reload. The Work preview may not support wallet extensions.',
+  WALLET_PROVIDER_REQUIRED: 'Choose the wallet extension you want to connect.',
+  WALLET_PROVIDER_UNSUPPORTED: 'This extension does not provide the supported transaction signer.',
+  WALLET_ACCOUNT_REQUIRED: 'Choose a dedicated FLOP Testnet account from your wallet.',
+  WALLET_CONNECTION_REFUSED: 'Wallet connection was refused or unavailable. No signing or spending was started.',
+  WALLET_NOT_CONNECTED: 'Connect your FLOP Testnet account first.',
+  WALLET_BUSY: 'Finish or cancel the existing preview before selecting another account or session.',
+  WALLET_APPROVAL_CHANGED: 'The wallet session differs from its approved preview. Review it again; nothing new was authorized.',
+  WALLET_PREVIEW_EXPIRED: 'This preview expired or the Runner restarted. Cancel it and prepare again; no replacement is created automatically.',
+  WALLET_PAYLOAD_CHANGED: 'The transaction did not match the reviewed session. The wallet signature was refused.',
+  WALLET_ACCOUNT_CHANGED: 'The selected wallet account changed. The signature was not passed to the Runner.',
+  WALLET_SIGNING_REFUSED: 'Signing was refused. No automatic retry or replacement session was started.',
+  WALLET_SIGNING_EXPIRED: 'The wallet approval timed out. Inspect the existing run before doing anything else.',
+  WALLET_SIGNATURE_INVALID: 'The wallet response could not be verified for the exact transaction.',
+  WALLET_RUN_UNCONFIRMED: 'The start response was lost. Check the existing record; do not confirm another session.',
+  WALLET_PROGRESS_UNAVAILABLE: 'Local status is unavailable. Reopen the original record in My runs and check its status. No request will be retried.',
+  WALLET_RECOVERY_REQUIRED: 'This session needs read-only reconciliation. Check its existing record; no automatic settlement or refund transaction is sent.',
+  WALLET_WAIT_LIMIT: 'Local status waiting stopped. Check the original session record; it may still have a payment outcome.',
+  WALLET_NETWORK_REFUSED: 'The connected chain does not match the pinned FLOP Testnet. No transaction was authorized.',
+  WALLET_RUNTIME_UNSUPPORTED: 'This Testnet runtime is not supported by the pinned SDK. No transaction was authorized.',
+  MINER_ENDPOINT_REFUSED: 'Use a public HTTPS miner session origin, without a path, query or credentials. Private endpoints are refused.',
+  MINER_ADDRESS_REFUSED: 'The miner endpoint did not resolve only to public internet addresses.',
+  WALLET_PREPARATION_REFUSED: 'The session could not be prepared. Check the serving miner, exact model, available balance and fee allowance. No transaction was sent.',
+  WALLET_MINER_NOT_READY: 'The public miner endpoint is unreachable or did not provide its session authentication challenge. No escrow was opened.',
+  WALLET_MINER_CAPACITY_UNAVAILABLE: 'This miner has no available calibrated capacity for the requested session. Nothing was sent.',
+  WALLET_ESCROW_TOO_LOW: 'The chosen escrow is below the miner’s current force-open minimum. Review capacity and budget; the amount will not be increased automatically.',
+  WALLET_FEE_ALLOWANCE_EXCEEDED: 'The estimated chain fee exceeds your allowance. No new transaction was sent.',
+  WALLET_BALANCE_INSUFFICIENT: 'Your available Testnet balance does not cover escrow, the fee allowance and the account reserve.',
+  WALLET_ACCOUNT_NONCE_CHANGED: 'This account was used by another transaction after review. The old preview cannot be signed; cancel it and review a new session.',
+  WALLET_FINALITY_STALE: 'The Testnet finalized head is too old for safe signing. Nothing was sent; check the original record.',
+  WALLET_RUNTIME_CHANGED: 'Testnet upgraded after the preview. The old transaction is refused; prepare a new preview after canceling the unsigned one.',
+  WALLET_APPROVAL_EXPIRED: 'The approval or transaction lifetime expired while you reviewed it. It was not broadcast.',
+  WALLET_COMMON_CONTROL_MINER_REFUSED: 'Choose a different, independent miner. This account cannot pay itself for this session.',
+  WALLET_READ_TIMEOUT: 'A required read timed out. Review the existing record; no automatic transaction retry was made.',
+  WALLET_REQUEST_REFUSED: 'This wallet action was refused. Check the account, session fields and existing record. Private diagnostic details are not exposed.',
+  MINER_DNS_REFUSED: 'The miner address was not accepted as a public HTTPS destination.',
 });
 const RECEIPT_COPY = Object.freeze({
   UNVERIFIED: 'The gateway payment record is unverified. A model response alone is not settlement evidence.',
@@ -83,13 +127,23 @@ export function bindAgentMotion({ scene, motionPreference, requestFrame, cancelF
   };
 }
 
-export function createAgentApp({ document, location, history, sessionStorage, fetch, crypto, now = () => Date.now() }) {
+export function createAgentApp({ document, location, history, sessionStorage, fetch, crypto, injectedWeb3 = {}, now = () => Date.now() }) {
   const byId = id => document.getElementById(id);
-  const state = { session: null, task: 'custom', remote: null, prepared: null, draft: null, shownRun: null, busy: false, activeId: null, runs: [] };
+  const state = { session: null, funding: 'gateway', task: 'custom', remote: null, prepared: null, draft: null, shownRun: null, busy: false, activeId: null, runs: [] };
   const make = (tag, text, className = '') => { const node = document.createElement(tag); if (text !== undefined) node.textContent = text; if (className) node.className = className; return node; };
 
   function message(text, tone = '') { const node = byId('agent-message'); node.textContent = text; node.dataset.tone = tone; node.hidden = false; }
-  function safeError(error) { message(ERROR_COPY[error?.code] ?? 'The action could not complete. Check your local connection and FLOP access.', 'error'); }
+  function safeError(error) {
+    const minimum = error?.code === 'WALLET_ESCROW_TOO_LOW' && typeof error.minimumEscrowRaw === 'string'
+      && /^[1-9][0-9]{0,39}$/.test(error.minimumEscrowRaw) ? flopFromRaw(error.minimumEscrowRaw) : null;
+    message(minimum ? `This miner currently requires at least ${minimum} FLOP in escrow. Chain fees are extra. Choose an amount explicitly within your budget; nothing was sent.`
+      : ERROR_COPY[error?.code] ?? 'The action could not complete. Check your local connection and FLOP access.', 'error');
+  }
+  const wallet = createWalletController({ document, injectedWeb3, request, onError: safeError,
+    onChange: ({ type, value }) => {
+      if (type === 'account') renderWallet();
+      else if (type === 'run') { upsertRun(value); renderRun(value, { approve: state.prepared?.id === value.id }); }
+    } });
   function isSession(value) { return value && /^[A-Za-z0-9_-]{40,64}$/.test(value.token ?? '') && Number.isFinite(Date.parse(value.expiresAt)) && now() < Date.parse(value.expiresAt); }
   function readSession() {
     if (location.protocol !== 'http:' || location.hostname !== '127.0.0.1' || location.port !== '8787') throw Object.assign(new Error(), { code: 'AGENT_SESSION_REQUIRED' });
@@ -114,25 +168,37 @@ export function createAgentApp({ document, location, history, sessionStorage, fe
     if (!response.ok) {
       const code = value.code ?? value.error;
       if (response.status === 401) { sessionStorage.removeItem(SESSION_KEY); state.session = null; }
-      throw Object.assign(new Error(), { code: response.status === 401 ? 'PAIRING_EXPIRED' : code });
+      throw Object.assign(new Error(), { code: response.status === 401 ? 'PAIRING_EXPIRED' : code,
+        ...(code === 'WALLET_ESCROW_TOO_LOW' && typeof value.minimumEscrowRaw === 'string' && /^[1-9][0-9]{0,39}$/.test(value.minimumEscrowRaw)
+          ? { minimumEscrowRaw: value.minimumEscrowRaw } : {}) });
     }
     return value;
   }
 
   function updateControls() {
-    const ready = state.session && state.remote?.credentialConfigured === true && state.remote?.gateway?.ready === true && state.remote?.spendingFrozen !== true;
+    const walletMode = state.funding === 'wallet';
+    const ready = state.session && (walletMode ? Boolean(wallet.view().account?.address)
+      : state.remote?.credentialConfigured === true && state.remote?.gateway?.ready === true) && state.remote?.spendingFrozen !== true;
     byId('prepare-task').disabled = state.busy || !ready;
     byId('configure-key').disabled = state.busy || !state.session;
     for (const id of ['task-input', 'agent-model', 'max-cost']) byId(id).disabled = state.busy || (id === 'agent-model' && !state.remote?.models?.length);
     for (const button of document.querySelectorAll('[data-task]')) button.disabled = state.busy;
     byId('confirm-run').disabled = state.busy || !state.prepared || state.shownRun?.id !== state.prepared.id;
     byId('refresh-status').disabled = !state.session;
+    byId('agent-model').required = !walletMode; byId('gateway-model-label').hidden = walletMode;
+    byId('wallet-run-fields').hidden = !walletMode; byId('wallet-setup').hidden = !walletMode;
+    byId('agent-setup').hidden = walletMode;
+    for (const id of ['wallet-miner', 'wallet-endpoint', 'wallet-model', 'wallet-fee', 'wallet-connect', 'wallet-provider', 'wallet-account']) byId(id).disabled = state.busy;
+    byId('wallet-connect').disabled = state.busy || !state.session;
+    for (const mode of ['gateway', 'wallet']) {
+      byId(`funding-${mode}`).setAttribute('aria-pressed', String(state.funding === mode)); byId(`funding-${mode}`).disabled = state.busy;
+    }
   }
 
   function renderStage() {
     const status = state.shownRun?.status;
-    const stage = status === 'SUBMITTING' ? 'running' : status === 'UNKNOWN' ? 'unknown'
-      : ['OUTPUT_RECEIVED', 'PAYMENT_REPORTED'].includes(status) ? 'result'
+    const stage = ['SUBMITTING', 'WALLET_RUNNING', 'WALLET_SIGNING'].includes(status) ? 'running' : status === 'UNKNOWN' ? 'unknown'
+      : ['OUTPUT_RECEIVED', 'PAYMENT_REPORTED', 'COMPLETE', 'REFUNDED'].includes(status) ? 'result'
         : status === 'PREPARED' && state.prepared?.id === state.shownRun.id ? 'review' : 'idle';
     if (document.body) document.body.dataset.agentStage = stage;
   }
@@ -153,7 +219,32 @@ export function createAgentApp({ document, location, history, sessionStorage, fe
     byId('agent-network').textContent = value?.network ?? 'FLOP TESTNET';
     byId('agent-phase').textContent = 'Reward credit unverified';
     byId('daily-budget-note').textContent = `Daily total cap: ${value?.dailyLimitFlop ?? '1'} FLOP. Resets at 00:00 UTC.`;
+    if (state.funding === 'wallet') {
+      const account = wallet.view().account;
+      byId('connection-title').textContent = !state.session ? 'BLACKBOX connection required' : frozen ? 'Previous payment status pending' : account ? 'FLOP Testnet account selected' : 'Connect your FLOP wallet';
+      byId('connection-copy').textContent = frozen ? 'New spending is paused. Check the existing payment record.' : account ? 'Each session needs an exact review and a transaction approval in your wallet. Connecting does not prove reward eligibility.' : 'Your keys stay in the extension. Account and balance checks are read-only.';
+      byId('connection-dot').dataset.ready = String(Boolean(state.session && account && !frozen));
+    }
     updateControls();
+  }
+
+  function renderWallet() {
+    const value = wallet.view(); const provider = byId('wallet-provider'); const selected = provider.value;
+    const providerPlaceholder = make('option', value.providers.length ? 'Choose a wallet' : 'No supported extension detected'); providerPlaceholder.value = '';
+    provider.replaceChildren(providerPlaceholder);
+    for (const item of value.providers) { const option = make('option', item.name); option.value = item.id; provider.append(option); }
+    if (value.providers.some(item => item.id === selected)) provider.value = selected;
+    else if (value.providers.length === 1) provider.value = value.providers[0].id;
+    byId('wallet-extension-note').textContent = value.providers.length ? 'The wallet will ask which accounts this local app may see. No signing or spending occurs when you connect.' : 'Install Polkadot.js, Talisman or SubWallet in this browser, then reload. A browser without extensions can still use gateway mode.';
+    const accounts = byId('wallet-account'); const accountPlaceholder = make('option', 'Choose your Testnet account'); accountPlaceholder.value = '';
+    accounts.replaceChildren(accountPlaceholder);
+    for (const item of value.accounts) { const option = make('option', `${item.name || 'Account'} · ${item.address}`); option.value = item.address; accounts.append(option); }
+    accounts.value = value.accounts.some(item => item.address === value.selectedAddress) ? value.selectedAddress : '';
+    byId('wallet-account-label').hidden = !value.accounts.length;
+    byId('wallet-disconnect').hidden = !value.connected;
+    byId('wallet-account-facts').hidden = !value.account;
+    if (value.account) factRows(byId('wallet-account-facts'), [['Account', value.account.address], ['Spendable (reported)', `${flopFromRaw(value.account.spendableRaw) ?? '—'} test FLOP`], ['Finalized block', value.account.finalizedBlock], ['Network', 'FLOP Testnet'], ['Ownership', 'Transaction approval required']]);
+    renderConnection();
   }
 
   function renderModels(models) {
@@ -174,13 +265,16 @@ export function createAgentApp({ document, location, history, sessionStorage, fe
   function upsertRun(run) {
     state.runs = [run, ...state.runs.filter(item => item.id !== run.id)];
     if (state.remote) state.remote.spendingFrozen = state.runs.some(item => ['UNKNOWN', 'SUBMITTING'].includes(item.status)
+      || ['WALLET_RUNNING', 'WALLET_SIGNING'].includes(item.status)
       || (item.status === 'OUTPUT_RECEIVED' && !['settled', 'released'].includes(item.receiptStatus)));
     renderHistory(); renderConnection();
   }
   function renderRun(run, { approve = false } = {}) {
     state.shownRun = run;
     renderStage();
-    const [label, explanation] = STATUS_COPY[run.status] ?? ['Status unverified', 'Check the run record. It will not be retried automatically.'];
+    const [label, explanation] = run.funding === 'wallet' && run.status === 'PAYMENT_REPORTED'
+      ? ['Payment finalized · output unavailable', 'The exact settlement was matched in finalized Testnet history, but the model response was not recovered. This session will not be sent again. Reward credit remains unverified.']
+      : STATUS_COPY[run.status] ?? ['Status unverified', 'Check the run record. It will not be retried automatically.'];
     byId('result-empty').hidden = true; byId('run-preview').hidden = false;
     byId('result-title').textContent = run.status === 'PREPARED' ? 'One final check.' : run.status === 'OUTPUT_RECEIVED' ? 'Your response is ready.' : label;
     byId('run-status').hidden = false; byId('run-status').textContent = label; byId('run-status').dataset.state = run.status;
@@ -188,14 +282,21 @@ export function createAgentApp({ document, location, history, sessionStorage, fe
     factRows(byId('run-facts'), [['Task', TASKS[run.task]?.title ?? 'Task'], ['Model', run.model], ['Spending cap', `${run.maxCostFlop ?? '—'} FLOP`]]);
     byId('run-prompt').textContent = run.prompt ?? run.input ?? '';
     byId('approval-actions').hidden = run.status !== 'PREPARED' || !approve;
+    byId('wallet-cancel-preview').hidden = run.funding !== 'wallet' || !['PREPARED', 'WALLET_PREPARING'].includes(run.status);
     byId('active-actions').hidden = run.status !== 'SUBMITTING';
     byId('run-output').hidden = typeof run.output !== 'string' || !run.output;
     byId('output-text').textContent = typeof run.output === 'string' ? run.output : '';
     byId('receipt-note').hidden = !['OUTPUT_RECEIVED', 'UNKNOWN', 'CANCELED', 'PAYMENT_REPORTED'].includes(run.status);
     byId('receipt-note').textContent = RECEIPT_COPY[run.receiptStatus] ?? RECEIPT_COPY.UNVERIFIED;
-    byId('reconcile-run').hidden = !(['UNKNOWN', 'SUBMITTING'].includes(run.status) || (run.status === 'OUTPUT_RECEIVED' && !['settled', 'released'].includes(run.receiptStatus)));
+    byId('reconcile-run').hidden = !(['UNKNOWN', 'SUBMITTING', 'WALLET_RUNNING', 'WALLET_SIGNING'].includes(run.status) || (run.status === 'OUTPUT_RECEIVED' && !['settled', 'released'].includes(run.receiptStatus)));
     const amount = flopFromRaw(run.receipt?.settled_spend_raw);
     factRows(byId('record-facts'), [['Run ID', run.id], ['Created (UTC)', run.createdAt], ['Status', run.status], ['Gateway receipt', run.receiptStatus ?? 'UNVERIFIED'], ...(amount === null ? [] : [['Reported spending', `${amount} FLOP`]]), ...(run.receipt?.channel_id ? [['Channel', run.receipt.channel_id]] : []), ['Chain finality', 'Not independently verified'], ['Reward credit', 'Unverified']]);
+    if (run.funding === 'wallet') {
+      const plan = run.walletPlan ?? {};
+      factRows(byId('run-facts'), [['Payment source', 'Your FLOP Testnet wallet'], ['Account', plan.agentAddress], ['Miner', plan.miner], ['Endpoint', plan.endpoint], ['Model', run.model], ['Escrow (full payment)', `${run.maxCostFlop} FLOP`], ['Minimum escrow (read)', `${flopFromRaw(plan.minimumEscrowRaw) ?? '—'} FLOP`], ['Estimated chain fee', `${flopFromRaw(plan.feeEstimateRaw) ?? '—'} FLOP`], ['Fee allowance', `${run.feeAllowanceFlop} FLOP (not an on-chain cap)`], ['Channel lifetime', `${plan.maxDuration ?? '—'} blocks`], ['Model hash', plan.modelHash], ['Channel', plan.channelId], ['Approval expires', run.approvalExpiresAt]]);
+      factRows(byId('record-facts'), [['Run ID', run.id], ['Status', run.status], ['Channel', plan.channelId], ['Finality', run.settlementVerification === 'FINALIZED_EXACT' ? 'Exact finalized event matched' : 'Not verified'], ['Reward credit', 'Unverified'], ['Automatic retries', '0'], ['Wallet approvals', (run.journal ?? []).filter(item => item.kind === 'wallet-sign').length], ['Chain submissions', (run.journal ?? []).filter(item => item.kind === 'chain-submit').length], ['Miner HTTP writes', (run.journal ?? []).filter(item => item.kind === 'miner-post').length]]);
+      byId('receipt-note').hidden = false; byId('receipt-note').textContent = 'Wallet sessions open escrow, request one verified turn and attempt cooperative settlement. Any additional on-chain recovery requires a separate human action; Check status is read-only. Reward attribution is not established by a wallet connection.';
+    }
     updateControls();
   }
 
@@ -221,10 +322,14 @@ export function createAgentApp({ document, location, history, sessionStorage, fe
     renderModels(Array.isArray(value.models) ? value.models : []); renderConnection(); renderHistory();
     return value;
   }
-  function currentDraft() { return { task: state.task, input: byId('task-input').value.trim(), model: byId('agent-model').value, maxCostFlop: byId('max-cost').value.trim() }; }
+  function currentDraft() {
+    return { task: state.task, input: byId('task-input').value.trim(), model: byId(state.funding === 'wallet' ? 'wallet-model' : 'agent-model').value,
+      maxCostFlop: byId('max-cost').value.trim(), ...(state.funding === 'wallet' ? { feeAllowanceFlop: byId('wallet-fee').value.trim(), miner: byId('wallet-miner').value.trim(), endpoint: byId('wallet-endpoint').value.trim() } : {}) };
+  }
   function dirtyPreview() {
     if (state.prepared && state.draft && JSON.stringify(currentDraft()) !== JSON.stringify(state.draft)) {
-      state.prepared = null; byId('approval-actions').hidden = true;
+      const old = state.prepared; state.prepared = null; byId('approval-actions').hidden = true;
+      if (old.funding === 'wallet') wallet.cancel(old).catch(safeError);
       message('The task changed. Review the updated content to continue.'); renderStage(); updateControls();
     }
   }
@@ -237,6 +342,21 @@ export function createAgentApp({ document, location, history, sessionStorage, fe
 
   async function start() {
     renderStage();
+    renderWallet();
+    for (const funding of ['gateway', 'wallet']) byId(`funding-${funding}`).addEventListener('click', async () => {
+      if (state.busy || state.funding === funding) return;
+      if (state.prepared?.funding === 'wallet') { try { await wallet.cancel(state.prepared); } catch (error) { safeError(error); return; } }
+      state.funding = funding; state.prepared = null; byId('approval-actions').hidden = true; renderConnection(); renderStage();
+    });
+    byId('wallet-connect').addEventListener('click', async () => { try { await wallet.connect(byId('wallet-provider').value || undefined); } catch (error) { safeError(error); } });
+    byId('wallet-account').addEventListener('change', async () => { try { await wallet.select(byId('wallet-account').value); } catch (error) { safeError(error); renderWallet(); } });
+    byId('wallet-disconnect').addEventListener('click', async () => { await wallet.disconnect(); renderConnection(); });
+    byId('wallet-cancel-preview').addEventListener('click', async () => {
+      if (state.busy || !state.shownRun || state.shownRun.funding !== 'wallet') return;
+      try { await wallet.cancel(state.shownRun); state.prepared = null; renderStage(); updateControls(); }
+      catch (error) { safeError(error); }
+    });
+    for (const id of ['wallet-model', 'wallet-fee', 'wallet-miner', 'wallet-endpoint']) byId(id).addEventListener('input', dirtyPreview);
     byId('pairing-file').addEventListener('change', async () => {
       if (state.session) return;
       const field = byId('pairing-file'); const file = field.files?.[0]; field.value = '';
@@ -271,7 +391,7 @@ export function createAgentApp({ document, location, history, sessionStorage, fe
       if (!draft.input || draft.input.length > 12000 || !draft.model || !/^(?:0|[1-9][0-9]{0,5})(?:\.[0-9]{1,6})?$/.test(draft.maxCostFlop) || !/[1-9]/.test(draft.maxCostFlop)) return message('A task, model and positive spending cap are required.', 'error');
       state.busy = true; updateControls();
       try {
-        const run = await request('prepare', { requestId: crypto.randomUUID(), ...draft });
+        const run = state.funding === 'wallet' ? await wallet.prepare({ requestId: crypto.randomUUID(), ...draft }) : await request('prepare', { requestId: crypto.randomUUID(), ...draft });
         state.prepared = run; state.draft = draft; upsertRun(run); renderRun(run, { approve: true });
         byId('agent-message').hidden = true; scrollToResult();
       } catch (error) { safeError(error); }
@@ -281,6 +401,12 @@ export function createAgentApp({ document, location, history, sessionStorage, fe
       if (state.busy || !state.prepared || state.shownRun?.id !== state.prepared.id) return;
       if (JSON.stringify(currentDraft()) !== JSON.stringify(state.draft)) return dirtyPreview();
       const run = state.prepared; state.prepared = null; state.activeId = run.id; state.busy = true;
+      if (run.funding === 'wallet') {
+        try { const value = await wallet.run(run); upsertRun(value); renderRun(value); }
+        catch (error) { safeError(error); try { const value = await request('walletProgress', { id: run.id }); upsertRun(value); renderRun(value); } catch { renderRun({ ...run, status: 'UNKNOWN' }); } }
+        finally { state.busy = false; state.activeId = null; updateControls(); }
+        return;
+      }
       renderRun({ ...run, status: 'SUBMITTING' });
       try { const value = await request('run', { id: run.id }); upsertRun(value); renderRun(value); }
       catch (error) {
@@ -292,7 +418,7 @@ export function createAgentApp({ document, location, history, sessionStorage, fe
       }
       finally { state.busy = false; state.activeId = null; updateControls(); }
     });
-    byId('edit-task').addEventListener('click', () => { if (state.busy) return; state.prepared = null; byId('approval-actions').hidden = true; renderStage(); updateControls(); byId('task-input').focus(); });
+    byId('edit-task').addEventListener('click', async () => { if (state.busy) return; if (state.prepared?.funding === 'wallet') { try { await wallet.cancel(state.prepared); } catch (error) { safeError(error); return; } } state.prepared = null; byId('approval-actions').hidden = true; renderStage(); updateControls(); byId('task-input').focus(); });
     byId('stop-run').addEventListener('click', async () => {
       if (!state.activeId) return;
       byId('stop-run').disabled = true;
@@ -303,14 +429,14 @@ export function createAgentApp({ document, location, history, sessionStorage, fe
     byId('reconcile-run').addEventListener('click', async () => {
       if (!state.shownRun || state.busy) return;
       state.busy = true; byId('reconcile-run').disabled = true; updateControls();
-      try { const run = await request('reconcile', { id: state.shownRun.id }); upsertRun(run); renderRun(run); }
+      try { const run = state.shownRun.funding === 'wallet' ? await wallet.reconcile(state.shownRun) : await request('reconcile', { id: state.shownRun.id }); upsertRun(run); renderRun(run); }
       catch (error) { safeError(error); }
       finally { state.busy = false; byId('reconcile-run').disabled = false; updateControls(); }
     });
     try { state.session = readSession(); renderConnection(); await refresh(); }
     catch (error) { safeError(error); renderConnection(); }
   }
-  return { start };
+  return { start, dispose: () => wallet.dispose() };
 }
 
 if (typeof document !== 'undefined') {
@@ -325,6 +451,6 @@ if (typeof document !== 'undefined') {
     if (copy) copy.textContent = 'Reload this local page or reopen Agent.cmd. If the problem continues, use the setup guide.';
     for (const id of ['prepare-task', 'configure-key', 'confirm-run']) { const button = document.getElementById(id); if (button) button.disabled = true; }
   };
-  try { createAgentApp({ document, location, history, sessionStorage, fetch, crypto }).start().catch(startupFailure); }
+  try { createAgentApp({ document, location, history, sessionStorage, fetch, crypto, injectedWeb3: globalThis.injectedWeb3 ?? {} }).start().catch(startupFailure); }
   catch { startupFailure(); }
 }

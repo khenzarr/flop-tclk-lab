@@ -22,7 +22,7 @@ test('Agent UI and local APIs reuse pairing and reject remote origins and rebind
     assert.match(page.headers.get('content-security-policy'), /connect-src 'self'/);
     assert.equal((await fetch(`${base}/agent-assets/agent-app.js`)).status, 200);
     const guide = await fetch(`${base}/agent-guide`);
-    assert.equal(guide.status, 200); assert.match(await guide.text(), /DID, wallet payments and reward attribution are not connected yet/);
+    assert.equal(guide.status, 200); assert.match(await guide.text(), /Choose an existing gateway key or your FLOP Testnet wallet/);
     const fullGuide = await fetch(`${base}/agent-guide.md`);
     assert.equal(fullGuide.status, 200); assert.match(await fullGuide.text(), /step-by-step guide/);
     const post = headers => fetch(`${base}/agent/api/configure`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify({ apiKey: 'fixture-only-key' }) });
@@ -43,6 +43,48 @@ test('Agent UI and local APIs reuse pairing and reject remote origins and rebind
     const error = await fetch(`${base}/agent/api/status`, { method: 'POST', headers: { origin: base, authorization }, body: '{}' });
     assert.deepEqual(await error.json(), { category: 'AGENT_ERROR', code: 'RUNNER_REFUSED' });
     assert.equal((await fetch(`${base}/agent/api/status`, { headers: { origin: base, authorization } })).status, 405);
+  } finally { await new Promise(resolve => server.close(resolve)); await rm(root, { recursive: true, force: true }); }
+});
+
+test('every wallet route requires local pairing and preserves safe wallet error classification', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'agent-wallet-http-test-')); const called = [];
+  const actions = ['walletConnect', 'walletDisconnect', 'walletPrepare', 'walletRun', 'walletProgress', 'walletSign', 'walletCancel', 'walletReconcile'];
+  const agentService = Object.fromEntries(actions.map(action => [action, async () => { called.push(action); return { action }; }]));
+  const connector = await createAgentConnector({ root, port: 0, agentService });
+  const server = connector.createServer(); await new Promise(resolve => server.listen(0, CONNECTOR_HOST, resolve));
+  const base = `http://${CONNECTOR_HOST}:${server.address().port}`;
+  const authorization = `Bearer ${connector.pairing.record.token}`;
+  const post = (action, headers = {}) => fetch(`${base}/agent/api/${action}`, { method: 'POST',
+    headers: { 'content-type': 'application/json', ...headers }, body: '{}' });
+  try {
+    for (const action of actions) {
+      assert.equal((await post(action, { origin: base })).status, 401);
+      assert.equal((await post(action, { origin: 'https://attacker.example', authorization })).status, 403);
+      assert.equal((await post(action, { authorization })).status, 403);
+    }
+    assert.deepEqual(called, []);
+    for (const action of actions) {
+      assert.deepEqual(await (await post(action, { origin: base, authorization })).json(), { action });
+    }
+    assert.deepEqual(called, actions);
+    agentService.walletPrepare = () => { throw new Error('WALLET_RUNTIME_UNSUPPORTED'); };
+    assert.deepEqual(await (await post('walletPrepare', { origin: base, authorization })).json(),
+      { category: 'WALLET_ERROR', code: 'WALLET_RUNTIME_UNSUPPORTED' });
+    agentService.walletPrepare = () => { throw Object.assign(new Error('WALLET_ESCROW_TOO_LOW'),
+      { minimumEscrowRaw: '1200', privateIntent: 'fixture-secret' }); };
+    assert.deepEqual(await (await post('walletPrepare', { origin: base, authorization })).json(),
+      { category: 'WALLET_ERROR', code: 'WALLET_ESCROW_TOO_LOW', minimumEscrowRaw: '1200' });
+    agentService.walletPrepare = () => { throw Object.assign(new Error('WALLET_ESCROW_TOO_LOW'),
+      { minimumEscrowRaw: 'fixture-secret /private/path' }); };
+    assert.deepEqual(await (await post('walletPrepare', { origin: base, authorization })).json(),
+      { category: 'WALLET_ERROR', code: 'WALLET_ESCROW_TOO_LOW' });
+    agentService.walletSign = () => { throw new Error('fixture-secret /private/path'); };
+    assert.deepEqual(await (await post('walletSign', { origin: base, authorization })).json(),
+      { category: 'WALLET_ERROR', code: 'WALLET_REQUEST_REFUSED' });
+    assert.equal((await post('walletBurnArbitraryNonce', { origin: base, authorization })).status, 404);
+    assert.equal((await fetch(`${base}/agent-assets/agent-wallet.js`)).status, 200);
+    const guide = await fetch(`${base}/agent-wallet-guide.md`);
+    assert.equal(guide.status, 200); assert.match(await guide.text(), /wallet/i);
   } finally { await new Promise(resolve => server.close(resolve)); await rm(root, { recursive: true, force: true }); }
 });
 

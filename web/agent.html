@@ -64,6 +64,10 @@
       <button id="refresh-status" class="agent-text-button" type="button">Refresh <span aria-hidden="true">↻</span></button>
     </section>
 
+    <section class="agent-funding" aria-label="How to pay for inference">
+      <div><p class="section-kicker">PAYMENT SOURCE</p><h2>Your access. Your choice.</h2></div>
+      <div class="agent-funding-tabs" role="group" aria-label="Payment source"><button id="funding-gateway" type="button" aria-pressed="true">Gateway key</button><button id="funding-wallet" type="button" aria-pressed="false">FLOP wallet</button></div>
+    </section>
     <details id="agent-setup" class="agent-setup" open>
       <summary><span>Connect FLOP access</span><span id="setup-state">First-time setup</span></summary>
       <form id="credential-form" class="agent-credential-form">
@@ -71,8 +75,19 @@
         <div class="agent-key-entry"><input id="gateway-key" name="gateway-key" type="password" required maxlength="2048" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="Your access key" aria-describedby="key-note"><button id="configure-key" class="button button-quiet" type="submit">Connect</button></div>
         <p id="key-note" class="agent-help">Do not enter a wallet seed, private key or miner token. Faucet funds do not issue a gateway key.</p>
       </form>
-      <details class="agent-rules"><summary>Access, identity &amp; rewards</summary><p>This version connects a gateway credential. It does not connect a DID key or a chain wallet. A gateway-reported settlement does not prove reward credit for your wallet.</p><a href="/agent-guide">Read the setup guide</a></details>
+      <details class="agent-rules"><summary>Access, identity &amp; rewards</summary><p>Gateway mode connects a credential, not a DID key or a chain wallet. A gateway-reported settlement does not prove reward credit for your wallet. Use FLOP wallet mode for a separately approved, wallet-funded session.</p><a href="/agent-guide">Read the setup guide</a></details>
     </details>
+
+    <section id="wallet-setup" class="agent-card agent-wallet-setup" aria-labelledby="wallet-title" hidden>
+      <div class="agent-card-head"><div><p class="section-kicker">WALLET-FUNDED · TESTNET ONLY</p><h2 id="wallet-title">Keep custody in your wallet.</h2></div><button id="wallet-disconnect" class="agent-text-button" type="button" hidden>Disconnect</button></div>
+      <p class="agent-help">Connect a dedicated FLOP Testnet account through Polkadot.js, Talisman or SubWallet. Connecting reads your account and balance; it does not sign or spend. No gateway API key is needed.</p>
+      <div class="agent-wallet-connect"><label for="wallet-provider">Wallet extension<select id="wallet-provider"><option value="">Choose an installed wallet</option></select></label><button id="wallet-connect" class="button button-quiet" type="button">Connect wallet</button></div>
+      <p id="wallet-extension-note" class="agent-help">A supported browser wallet extension must be installed in this browser. Never enter a seed phrase or private key here.</p>
+      <label id="wallet-account-label" for="wallet-account" hidden>Choose account<select id="wallet-account"><option value="">Select your Testnet account</option></select></label>
+      <dl id="wallet-account-facts" class="agent-facts" hidden></dl>
+      <details class="agent-wallet-target" open><summary>Choose a serving miner</summary><p class="agent-help">Use an independent miner's FLOP account and public HTTPS session endpoint. The miner must serve the selected verified model and hold an active calibration. Local or private addresses are refused.</p><div class="agent-wallet-fields"><label for="wallet-miner">Miner SS58 account<input id="wallet-miner" type="text" maxlength="80" autocomplete="off" spellcheck="false" placeholder="Serving miner account"></label><label for="wallet-endpoint">Miner session endpoint<input id="wallet-endpoint" type="url" maxlength="300" autocomplete="off" spellcheck="false" placeholder="https://miner.example"></label></div></details>
+      <p class="agent-help">Only a public account is shared with BLACKBOX. Transaction signing stays in the extension; session receipts use a private local session key. Reward attribution remains unverified.</p>
+    </section>
 
     <div class="agent-grid">
       <section id="agent-task" class="agent-card agent-compose" aria-labelledby="task-title">
@@ -86,7 +101,8 @@
           <label id="task-input-label" for="task-input">Your task</label>
           <textarea id="task-input" required maxlength="12000" rows="7" placeholder="For example: Turn these changes into concise release notes for users…" aria-describedby="task-help"></textarea>
           <div class="agent-input-meta"><p id="task-help" class="agent-help">This content is sent to your selected model. Remove secrets first.</p><span id="input-count">0 / 12,000</span></div>
-          <div class="agent-model-row"><label for="agent-model">Model<select id="agent-model" required disabled><option value="">Waiting for connection</option></select></label><details class="agent-budget"><summary>Spending limit <span id="budget-label">0.01 FLOP</span></summary><label for="max-cost">Maximum FLOP for this run</label><input id="max-cost" type="text" inputmode="decimal" value="0.01" maxlength="24" pattern="[0-9]+(\.[0-9]{1,6})?"><p class="agent-help">This is a cap, not a fee or reward estimate.</p><p id="daily-budget-note" class="agent-help">Daily total cap: 1 FLOP. Resets at 00:00 UTC.</p></details></div>
+          <div class="agent-model-row"><label id="gateway-model-label" for="agent-model">Model<select id="agent-model" required disabled><option value="">Waiting for connection</option></select></label><details class="agent-budget"><summary>Spending limit <span id="budget-label">0.01 FLOP</span></summary><label for="max-cost">Maximum FLOP for this run</label><input id="max-cost" type="text" inputmode="decimal" value="0.01" maxlength="24" pattern="[0-9]+(\.[0-9]{1,6})?"><p class="agent-help">This is a cap, not a fee or reward estimate.</p><p id="daily-budget-note" class="agent-help">Daily total cap: 1 FLOP. Resets at 00:00 UTC.</p></details></div>
+          <div id="wallet-run-fields" class="agent-wallet-fields" hidden><label for="wallet-model">Verified model name or hash<input id="wallet-model" type="text" maxlength="200" autocomplete="off" spellcheck="false" placeholder="Exact model served by the miner"></label><label for="wallet-fee">Chain fee allowance (FLOP)<input id="wallet-fee" type="text" inputmode="decimal" value="0.01" maxlength="24"><span class="agent-help">Separate from escrow. Checked against fee estimates; not an on-chain fee cap.</span></label><p class="agent-help">In wallet mode, the run amount is channel escrow. Cooperative settlement pays all of that escrow, including the protocol burn. Unused capacity is not refunded; chain fees are additional.</p></div>
           <button id="prepare-task" class="button button-primary agent-wide" type="submit" disabled>Review run</button>
         </form>
       </section>
@@ -99,6 +115,7 @@
           <dl id="run-facts" class="agent-facts"></dl>
           <details class="agent-prompt-detail"><summary>Exact content to send</summary><pre id="run-prompt"></pre></details>
           <div id="approval-actions" class="agent-approval-actions" hidden><button id="confirm-run" class="button button-primary agent-wide" type="button">Confirm and run</button><button id="edit-task" class="agent-text-button" type="button">Edit task</button></div>
+          <button id="wallet-cancel-preview" class="agent-text-button" type="button" hidden>Cancel unsigned wallet preview</button>
           <div id="active-actions" class="agent-active-actions" hidden><span class="agent-working"><span aria-hidden="true"></span> Waiting for response</span><button id="stop-run" class="agent-text-button" type="button">Stop waiting</button><p class="agent-help">Stopping local waiting does not undo submitted work or refund a payment.</p></div>
           <div id="run-output" class="agent-output" hidden><h3>Model response</h3><pre id="output-text"></pre></div>
           <p id="receipt-note" class="agent-receipt-note" hidden></p>

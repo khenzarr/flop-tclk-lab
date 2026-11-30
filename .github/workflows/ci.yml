@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - main
+      - codex/agent-wallet-testnet
   pull_request:
     branches:
       - main
@@ -35,6 +36,8 @@ jobs:
         run: pwsh -NoProfile -File scripts/bootstrap-upstream.ps1
       - name: Test web product
         run: pnpm web:test
+      - name: Test Agent wallet and gateway boundaries
+        run: node --test blackbox/tests/agent-*.test.mjs
       - name: Lint
         run: pnpm lint
       - name: Typecheck

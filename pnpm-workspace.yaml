@@ -1,0 +1,4 @@
+minimumReleaseAgeExclude:
+  - '@flop-labs/client@0.2.3'
+  - '@flop-labs/contracts@0.1.3'
+  - '@flop-labs/sdk@0.14.0'

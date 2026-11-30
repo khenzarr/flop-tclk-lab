@@ -10,7 +10,9 @@ Choose a task, review its spending cap, run it once and keep the result in one E
 
 ## Start the Agent Runner
 
-**You need:** Windows, Git, Node.js 24 LTS and pnpm 11.25.0. A live run also needs an existing FLOP Testnet gateway API key. [Install these first](docs/AGENT_RUNNER_GUIDE.md#1-install-the-tools).
+**You need:** Windows, Git, Node.js 24 LTS and pnpm 11.25.0. Choose **Gateway key** for existing gateway access, or **FLOP wallet** for a wallet-funded direct session. [Install the tools first](docs/AGENT_RUNNER_GUIDE.md#1-install-the-tools).
+
+**Wallet preview:** wallet mode is on `codex/agent-wallet-testnet` until it is merged. Follow the [wallet setup guide](docs/AGENT_WALLET_GUIDE.md) to try that branch. Its tests use fixtures; real wallet-funded inference acceptance is still pending.
 
 Open PowerShell and paste:
 
@@ -23,12 +25,12 @@ pnpm agent
 
 The Agent screen opens on your computer at **http://127.0.0.1:8787/agent**. Keep the terminal open. Next time, double-click **Agent.cmd** in the project folder.
 
-1. **Connect FLOP access** with your existing gateway API key.
+1. Choose your payment source: an existing **Gateway key**, or **FLOP wallet** with a supported browser extension and a serving miner.
 2. Choose a task, add your input and select a model.
 3. Select **Review run**, check the prompt and cap, then **Confirm and run**.
 4. Read the answer and open **My runs** to revisit its record.
 
-![Illustrated task review showing a spending cap and a separate confirmation button. Example only, no live request.](docs/assets/agent/02-review.png)
+![Illustrated gateway task review showing a spending cap and a separate confirmation button. Example only, no live request.](docs/assets/agent/02-review.png)
 
 **New to this?** Follow the [illustrated guide](docs/AGENT_RUNNER_GUIDE.md), one step at a time. Runner setup does not need a DID, Python signer or TCLK upstream bootstrap.
 
@@ -37,6 +39,7 @@ The Agent screen opens on your computer at **http://127.0.0.1:8787/agent**. Keep
 | I want to… | Open |
 | --- | --- |
 | Run a task using FLOP models | [Agent Runner guide](docs/AGENT_RUNNER_GUIDE.md) |
+| Pay for a direct session from a FLOP Testnet wallet | [Wallet setup guide](docs/AGENT_WALLET_GUIDE.md) |
 | Validate a Technocore transcript locally | [Verify Work — W1](docs/WORKLOAD_W1.md) |
 | Publish a reviewed validation result | [Publish Result — W2](docs/WORKLOAD_W2.md) |
 | Inspect an existing identity or a deal | [Deal Hub setup](docs/GETTING_STARTED.md) |
@@ -47,10 +50,10 @@ The **Agent Runner runs locally**. The hosted Flight Recorder is a separate inte
 
 ## Know before you run
 
-- Use only a gateway API key in the access field. Never enter a seed phrase, DID private key or miner token. The gateway key stays in local server memory for that launch.
+- Never enter a seed phrase, private key or miner token. A gateway key stays in local server memory; wallet transaction signing stays in your browser extension.
 - Task input goes to the selected FLOP model. Remove secrets first; local run history is private working data.
-- The default cap is **0.01 test FLOP per run**; the local daily cap is **1 test FLOP**. There are no automatic paid retries.
-- This version does **not** connect a DID or wallet or verify airdrop credit. A model answer and gateway-reported settlement are separate from independently verified chain payment.
+- The default run amount is **0.01 test FLOP**; the local daily cap is **1 test FLOP**. In wallet mode, the amount is escrow: cooperative settlement pays the full amount, and chain fees are extra. The fee allowance checks estimates; it is not an on-chain fee cap.
+- There are no automatic paid retries. A model answer, a payment record and airdrop credit are separate evidence. Connecting a wallet does not verify reward eligibility; the Runner does not connect a Technocore DID.
 
 Access questions, payment recovery and current limitations are in the [Runner reference](docs/reference/AGENT_RUNNER_DETAILS.md).
 

@@ -1,0 +1,217 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import * as official from '@flop-labs/sdk';
+import * as crypto from '@polkadot/util-crypto';
+import * as util from '@polkadot/util';
+import { WalletSdkAdapter, WALLET_RPC, WALLET_SDK_VERSION } from '../agent/wallet-sdk.mjs';
+import { TESTNET_GENESIS } from '../agent/gateway.mjs';
+
+const entry = import.meta.resolve('@flop-labs/sdk');
+const [runtime, http, auth, submitter, compat] = await Promise.all([
+  import(new URL('./compute-channel/direct-session-chain.js', entry)),
+  import(new URL('./compute-channel/transport-http.js', entry)),
+  import(new URL('./compute-channel/session-auth.js', entry)),
+  import(new URL('./compute-channel/flop-submitter.js', entry)),
+  import(new URL('./runtime-compatibility.js', entry)),
+]);
+const cc = official.computeChannel;
+await crypto.cryptoWaitReady();
+const raw = hex => util.hexToU8a(hex);
+const hex = value => util.u8aToHex(value);
+const codec = value => ({ toString: () => String(value), toJSON: () => typeof value === 'bigint' ? String(value) : value });
+const hash = value => ({ toHex: () => value, toU8a: () => raw(value) });
+const some = value => ({ isSome: true, unwrap: () => value });
+const blockHash = `0x${'a1'.repeat(32)}`;
+const openHash = `0x${'a2'.repeat(32)}`;
+const settleHash = `0x${'a3'.repeat(32)}`;
+const endpoint = 'https://fixture-miner.example';
+const challenge = 'fixture-only-auth-challenge';
+const reply = 'A verified fixture response.';
+
+// Funding and enclave identities are synthetic; no RPC or HTTP request leaves this fixture.
+function fixturePair(seed) {
+  const pair = crypto.sr25519PairFromSeed(new Uint8Array(32).fill(seed));
+  return { address: crypto.encodeAddress(pair.publicKey, 42),
+    sign: payload => `0x${Buffer.from([1, ...crypto.sr25519Sign(payload, pair)]).toString('hex')}` };
+}
+
+function protocolHarness({ corruptReceipt = false } = {}) {
+  const funding = fixturePair(71); const miner = fixturePair(72);
+  const enclave = cc.SessionKey.fromSeed(new Uint8Array(32).fill(73));
+  const identity = { requestedSlug: 'fixture/model', registryModel: 'Fixture', registryVersion: '1',
+    backendModelName: 'fixture-backend', modelHash: new Uint8Array(32).fill(1),
+    measuredRoot: new Uint8Array(32).fill(2), decodePolicyHash: new Uint8Array(32).fill(3), precision: 1 };
+  const identityWire = { ...identity, modelHash: hex(identity.modelHash), measuredRoot: hex(identity.measuredRoot),
+    decodePolicyHash: hex(identity.decodePolicyHash) };
+  const counts = { signatures: 0, broadcasts: 0, disconnects: 0, posts: [], authRequests: [], writes: [], saved: [], timeline: [] };
+  const seenAuthNonces = new Set();
+  const encodedPayload = new Uint8Array(300).fill(19);
+  let privateIntent; let agentKey; let host; let settledClaim; let generatedReceipt;
+  const at = {
+    consts: { computeChannel: { unconsentedReservationTariff: codec(1), maxUnconsentedSessionBlocks: codec(1200) },
+      balances: { existentialDeposit: codec(10) } },
+    query: {
+      system: { account: async () => ({ data: { free: codec(10000), frozen: codec(0) } }),
+        events: async () => settledClaim ? [{ phase: { isApplyExtrinsic: true, asApplyExtrinsic: { toNumber: () => 0 } },
+          event: { section: 'computeChannel', method: 'Settled', data: [raw(privateIntent.channelId), codec(1990), codec(10), codec(settledClaim.aggregateGn), { isTrue: true }] } }] : [] },
+      timestamp: { now: async () => codec(Date.now()) },
+      computeChannel: { channels: async () => some({ state: { type: settledClaim ? 'Closed' : 'Open' } }) },
+    },
+  };
+  const api = {
+    genesisHash: hash(TESTNET_GENESIS), consts: { system: { blockHashCount: codec(100) }, babe: { expectedBlockTime: codec(1000) } },
+    at: async () => at,
+    rpc: { chain: { getFinalizedHead: async () => hash(blockHash), getHeader: async () => ({ number: codec(100) }),
+      getBlockHash: async () => hash(blockHash), getBlock: async () => ({ block: { extrinsics: [{
+        isSigned: true, signer: codec(miner.address), hash: hash(settleHash),
+        method: { section: 'computeChannel', method: 'settle', args: [settledClaim.channelId, settledClaim.finalRoot,
+          codec(settledClaim.aggregateGn), settledClaim.claimedMeasuredRoot, settledClaim.agentReceiptSig, { isSome: false }] },
+      }] } }) },
+    state: { getRuntimeVersion: async () => ({ specVersion: codec(1014042), transactionVersion: codec(2), specName: codec('flop-testnet') }) },
+    system: { accountNextIndex: async () => codec(7) } },
+    registry: { createType: type => type === 'ExtrinsicPayload' ? { toU8a: () => encodedPayload } : { death: birth => birth + 64 } },
+    tx: { computeChannel: { forceOpen: (...args) => {
+      agentKey = args[5];
+      return { method: { toHex: () => '0x010203' }, hash: hash(openHash), paymentInfo: async () => ({ partialFee: codec(2) }),
+        signAsync: async (address, options) => {
+          counts.signatures++;
+          assert.equal(address, funding.address); assert.equal(options.nonce, '7'); assert.equal(options.tip, 0);
+          await options.signer.signPayload({ address, method: '0x010203', genesisHash: TESTNET_GENESIS,
+            blockHash, transactionVersion: '0x02', nonce: '0x07', specVersion: '1014042', tip: '0x00', version: 4 });
+        },
+        send: callback => {
+          counts.broadcasts++; counts.timeline.push('broadcast');
+          const data = [codec(privateIntent.channelId), codec(120), codec(2000)];
+          data.names = ['channel_id', 'ack_deadline', 'escrow'];
+          callback({ txHash: hash(openHash), status: { isFinalized: true, asFinalized: hash(blockHash) },
+            events: [{ event: { section: 'computeChannel', method: 'ForceOpenRequested', data } }] });
+          return () => {};
+        } };
+    } } },
+    disconnect: async () => { counts.disconnects++; },
+  };
+  const sdk = { ...official, ...cc, ...runtime, ...http, ...auth, ...submitter, ...compat, ...crypto, ...util,
+    // The fixture replaces chain discovery only. Session orchestration, cryptographic
+    // receipt verification, transaction watcher and every HTTP codec remain official.
+    readMinerCapacity: async () => ({ fits: true, rate: 1n }),
+    createDirectSessionRuntime: async () => ({
+      agentAddress: funding.address, genesisHash: raw(TESTNET_GENESIS), maxDuration: 1200n, basePerTurn: 1n,
+      resolveIdentity: async () => identity, minerCalibrated: async () => true,
+      snapshot: async () => ({ block: 100n, channel: {
+        state: 'Open', miner: miner.address, agentKey, enclaveKey: enclave.publicKey,
+        ...identity, escrow: 2000n, openedAt: 100n, authoredOpenedAt: 100n, maxDuration: 1200n,
+        snapshotCap: 1000000n, currentCap: 1000000n, pricePerGn: 1n,
+      } }),
+    }),
+  };
+  const json = body => new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
+  const minerFetch = (_endpoint, access) => async (url, request = {}) => {
+    assert.equal(new URL(url).origin, endpoint);
+    const path = new URL(url).pathname; const method = request.method ?? 'GET'; const headers = new Headers(request.headers);
+    if (method === 'GET' && !headers.has('x-flop-signature')) {
+      assert.equal(path, '/session/info');
+      return new Response('', { status: 401, headers: { 'x-flop-session-challenge': challenge } });
+    }
+    assert.equal(access.allowPost, true);
+    assert.equal(headers.get('x-flop-channel'), privateIntent.channelId);
+    assert.equal(headers.get('x-flop-challenge'), challenge);
+    const nonce = headers.get('x-flop-nonce'); assert.equal(seenAuthNonces.has(nonce), false); seenAuthNonces.add(nonce);
+    const signed = auth.sessionRequestMessage(privateIntent.channelId, method, path, request.body ?? '',
+      headers.get('x-flop-timestamp'), nonce, challenge);
+    assert.equal(cc.verify(agentKey, signed, raw(headers.get('x-flop-signature'))), true);
+    counts.authRequests.push(`${method} ${path}`);
+    if (method === 'GET') {
+      assert.equal(path, '/session/info');
+      return json({ minerAddress: miner.address, enclaveKey: hex(enclave.publicKey), model: identity.requestedSlug,
+        modelHash: hex(identity.modelHash), is_ready: true, maxUnackedGn: '0', modelIdentity: identityWire });
+    }
+    assert.equal(method, 'POST');
+    assert.equal(counts.posts.includes(path), false, 'each miner POST is one-shot');
+    counts.posts.push(path); counts.timeline.push(path);
+    const body = JSON.parse(request.body);
+    assert.equal(body.channelId, privateIntent.channelId);
+    if (path === '/session/open') {
+      assert.equal(body.agentKey, hex(agentKey));
+      host = new cc.MinerSessionHost(raw(privateIntent.channelId), enclave, cc.QWEN2_5_0_5B, 1,
+        agentKey, () => BigInt(Date.now()), undefined, identity.decodePolicyHash, 0n, identity);
+      return json({ ok: true });
+    }
+    if (path === '/session/turn') {
+      generatedReceipt = await host.serveTurn({ infer: async input => {
+        const envelope = cc.decodeChatTurnEnvelope(input);
+        assert.equal(envelope.model, identity.requestedSlug);
+        assert.deepEqual(envelope.messages, [{ role: 'user', content: 'A synthetic public task.' }]);
+        return { output: new TextEncoder().encode(reply), promptTokens: 2n, generatedTokens: 2n,
+          finishReason: 'stop', modelIdentity: identity };
+      } }, { input: raw(body.input) });
+      const receipt = http.encodeTurnReceipt(generatedReceipt);
+      if (corruptReceipt) receipt.enclaveSig = `0x${'00'.repeat(64)}`;
+      return json(receipt);
+    }
+    if (path === '/session/ack') {
+      assert.ok(counts.timeline.includes('save-verified'), 'verified output is durable before payment acknowledgement');
+      host.recordAck({ ...body, leafHash: raw(body.leafHash), agentSig: raw(body.agentSig), agentSendMs: BigInt(body.agentSendMs),
+        agentRecvMs: BigInt(body.agentRecvMs), scoredLatencyMs: BigInt(body.scoredLatencyMs) });
+      return json({ ok: true });
+    }
+    if (path === '/session/checkpoint') {
+      host.recordCheckpoint({ ...body, finalRoot: raw(body.finalRoot), aggregateGn: BigInt(body.aggregateGn),
+        payable: BigInt(body.payable), agentReceiptSig: raw(body.agentReceiptSig) });
+      assert.equal(host.unackedGn(), 0n); assert.equal(host.lastCosignedCheckpoint().throughTurn, 0);
+      return json({ ok: true });
+    }
+    if (path === '/session/close') {
+      assert.equal(body.payable, '2000'); assert.equal(body.finalRoot, hex(host.finalRoot()));
+      assert.equal(body.aggregateGn, host.aggregateGn().toString());
+      assert.equal(host.verifyCooperativeReceipt(raw(body.agentReceiptSig), BigInt(body.payable)), true);
+      host.validateCooperativePrefix(raw(body.agentReceiptSig), BigInt(body.payable));
+      assert.equal(counts.saved.at(-1).claim.payable, 2000n, 'the exact cooperative claim is saved before close');
+      settledClaim = { ...body, channelId: raw(body.channelId), finalRoot: raw(body.finalRoot), aggregateGn: BigInt(body.aggregateGn),
+        claimedMeasuredRoot: raw(body.claimedMeasuredRoot), agentReceiptSig: raw(body.agentReceiptSig) };
+      return json({ settled: { channelId: body.channelId, minerPaid: '1990', burned: '10',
+        aggregateGn: body.aggregateGn, cooperative: true, txHash: settleHash } });
+    }
+    assert.fail(`unexpected fixture endpoint: ${path}`);
+  };
+  const adapter = new WalletSdkAdapter({ sdk, connect: async rpc => { assert.equal(rpc, WALLET_RPC); return api; }, minerFetch });
+  const hooks = { saveIntent: async value => { privateIntent = value; counts.timeline.push('save-intent'); },
+    beforeWrite: async (kind, metadata) => { counts.writes.push({ kind, ...metadata }); counts.timeline.push(kind); },
+    signPayload: async () => ({ id: 1, signature: funding.sign(crypto.blake2AsU8a(encodedPayload, 256)) }),
+    saveVerified: async (receipt, claim) => { counts.saved.push({ receipt, claim }); counts.timeline.push('save-verified'); } };
+  const draft = { address: funding.address, miner: miner.address, endpoint, model: identity.requestedSlug,
+    prompt: 'A synthetic public task.', maxCostRaw: '2000', maxFeeRaw: '100' };
+  return { adapter, hooks, draft, counts, getIntent: () => privateIntent };
+}
+
+test('pinned real SDK composes wallet funding, authenticated turn verification and exact finalized cooperative settlement', { timeout: 15000 }, async t => {
+  assert.equal(WALLET_SDK_VERSION, '0.14.0');
+  const h = protocolHarness(); const prepared = await h.adapter.prepare(h.draft, h.hooks);
+  t.after(() => prepared.dispose());
+  assert.equal(h.counts.signatures, 0); assert.equal(h.counts.broadcasts, 0); assert.deepEqual(h.counts.posts, []);
+  assert.ok(h.getIntent().sessionSeed); assert.equal(Object.hasOwn(prepared.plan, 'sessionSeed'), false);
+  assert.equal(JSON.stringify(prepared.plan).includes(h.getIntent().sessionSeed), false);
+  const result = await prepared.execute();
+  assert.equal(result.reply, reply); assert.equal(result.settlementVerification, 'FINALIZED_EXACT');
+  assert.equal(result.observation.kind, 'SETTLED'); assert.equal(result.observation.txHash, settleHash);
+  assert.equal(result.observation.minerPaidRaw, '1990'); assert.equal(result.observation.burnedRaw, '10');
+  assert.equal(h.counts.signatures, 1); assert.equal(h.counts.broadcasts, 1); assert.equal(h.counts.disconnects, 1);
+  assert.deepEqual(h.counts.posts, ['/session/open', '/session/turn', '/session/ack', '/session/checkpoint', '/session/close']);
+  assert.equal(h.counts.authRequests.length, 6); assert.equal(h.counts.saved.length, 2);
+  assert.equal(h.counts.writes.filter(value => value.kind === 'wallet-sign').length, 1);
+  assert.equal(h.counts.writes.filter(value => value.kind === 'chain-submit').length, 1);
+  assert.equal(h.counts.writes.filter(value => value.kind === 'miner-post').length, 5);
+  assert.ok(h.counts.timeline.indexOf('save-intent') < h.counts.timeline.indexOf('wallet-sign'));
+  assert.ok(h.counts.timeline.indexOf('chain-submit') < h.counts.timeline.indexOf('broadcast'));
+  await assert.rejects(() => prepared.execute(), /WALLET_RUN_ALREADY_ATTEMPTED/);
+  assert.equal(h.counts.broadcasts, 1);
+});
+
+test('the real SDK rejects a corrupted enclave receipt without ACK, close or automatic chain recovery', { timeout: 15000 }, async t => {
+  const h = protocolHarness({ corruptReceipt: true }); const prepared = await h.adapter.prepare(h.draft, h.hooks);
+  t.after(() => prepared.dispose());
+  await assert.rejects(() => prepared.execute(), /direct session failed/);
+  assert.deepEqual(h.counts.posts, ['/session/open', '/session/turn']);
+  assert.equal(h.counts.saved.length, 0); assert.equal(h.counts.signatures, 1); assert.equal(h.counts.broadcasts, 1);
+  assert.equal(h.counts.writes.filter(value => value.kind === 'chain-submit').length, 1);
+  assert.equal(h.counts.disconnects, 1);
+});

@@ -2,9 +2,9 @@
 
 **Install → Open → Connect → Review → Read the result.**
 
-This step-by-step guide is for the local Agent Runner on **Windows**. Use the normal `main` branch; no feature-branch selection is needed.
+This step-by-step guide is for the local Agent Runner on **Windows**. The gateway walkthrough uses the normal `main` branch. For the wallet feature preview, follow [the wallet guide](AGENT_WALLET_GUIDE.md), including its branch-selection step.
 
-The visuals below are **annotated illustrations of the interface**, not screenshots or proof of a live run. They contain example data only.
+The visuals below are **annotated illustrations of gateway mode**, not screenshots or proof of a live run. They contain example data only.
 
 ## 1. Install the tools
 
@@ -47,6 +47,8 @@ The browser opens **http://127.0.0.1:8787/agent**. Leave PowerShell open while u
 
 ## 4. Connect FLOP access
 
+Choose **Gateway key** for the walkthrough below. Prefer to pay from your own Testnet account? Choose **FLOP wallet** and follow [these wallet steps](AGENT_WALLET_GUIDE.md). Wallet mode does not need a gateway API key, but it does need a compatible extension and a serving miner's public session details.
+
 1. Under **Connect FLOP access**, enter your **existing FLOP Testnet gateway API key**.
 2. Select **Connect**. The field clears; you will need to enter the key again after restarting the Runner.
 
@@ -54,7 +56,7 @@ The browser opens **http://127.0.0.1:8787/agent**. Leave PowerShell open while u
 
 **You should see:** the key is added for this launch. The Runner checks validity, expiry, model scope and quota before sending a paid request. Adding a key alone does not verify it.
 
-**No gateway key?** You can install and open the app, but cannot run a live task yet. The Runner does not issue keys, and faucet funding does not provide one. See [how gateway access works](reference/AGENT_RUNNER_DETAILS.md#gateway-access).
+**No gateway key?** The Runner does not issue keys, and faucet funding does not provide one. You can still draft a task, or use the separate wallet path when its requirements are met. See [how gateway access works](reference/AGENT_RUNNER_DETAILS.md#gateway-access).
 
 ## 5. Review and run one task
 
@@ -92,6 +94,6 @@ Read **Model response**, then open **Run record** for the request and payment in
 | Key expired or refused | Request help from the gateway issuer. New access is not guaranteed. |
 | Previous payment pending | Open that record in **My runs** and select **Check status**. |
 
-The local daily cap is **1 test FLOP**, resetting at **00:00 UTC**. This version does not connect a DID or wallet or claim an airdrop. [Limits and recovery details](reference/AGENT_RUNNER_DETAILS.md).
+The local daily cap is **1 test FLOP**, resetting at **00:00 UTC**. It is shared by both payment modes; wallet attempts also count their fee allowance. The Runner does not connect a Technocore DID or claim an airdrop. [Limits and recovery details](reference/AGENT_RUNNER_DETAILS.md).
 
 [Back to the README](../README.md) · [All documentation](README.md)

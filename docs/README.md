@@ -4,6 +4,8 @@
 
 **[Install and use the Agent Runner](AGENT_RUNNER_GUIDE.md)** — the illustrated, step-by-step guide for a first run.
 
+**[Use a FLOP Testnet wallet](AGENT_WALLET_GUIDE.md)** — connect a browser wallet, choose a serving miner and review a direct paid session. Wallet mode is a feature-branch preview until merged; live wallet-funded acceptance is pending.
+
 Need more detail? Read [Agent Runner access, limits and recovery](reference/AGENT_RUNNER_DETAILS.md). You do not need to read the technical folders below to install the Runner.
 
 ## Other workflows

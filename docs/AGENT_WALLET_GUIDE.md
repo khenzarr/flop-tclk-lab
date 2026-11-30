@@ -1,0 +1,109 @@
+# Pay for a task with a FLOP Testnet wallet
+
+**Connect → Choose a miner → Review → Approve in your wallet → Keep the record.**
+
+This is the wallet feature preview on `codex/agent-wallet-testnet`. Automated tests use isolated fixtures, and a public Testnet account/balance read has passed. A real wallet-funded inference and settlement acceptance run has **not** been completed yet. The illustrated [gateway guide](AGENT_RUNNER_GUIDE.md) remains a separate payment path.
+
+## Before you start
+
+You need:
+
+- The [Runner's Windows tools](AGENT_RUNNER_GUIDE.md#1-install-the-tools): Git, Node.js 24 and pnpm 11.25.0.
+- **Polkadot.js, Talisman or SubWallet**, installed in the browser that opens the Runner, with a dedicated native FLOP Testnet / SS58 account. An EVM address alone is not supported.
+- Enough **test FLOP** for the session escrow, chain fees and the account's minimum reserve. Funding a wallet is separate from connecting it; BLACKBOX does not claim faucet funds for you.
+- An independent serving miner's **SS58 account**, **public HTTPS session endpoint** and **exact verified model name or hash**. Obtain these from the miner operator. The miner must serve that model and have active calibration. BLACKBOX does not discover endpoints automatically or make an unavailable miner ready.
+
+No gateway API key, Technocore DID, Python signer or upstream TCLK bootstrap is needed. Never paste a seed phrase, private key or miner token into BLACKBOX.
+
+## 1. Open the wallet preview
+
+For a new checkout:
+
+```powershell
+git clone --branch codex/agent-wallet-testnet https://github.com/khenzarr/flop-tclk-lab.git
+cd flop-tclk-lab
+pnpm install --frozen-lockfile
+pnpm agent
+```
+
+Already have the project? With your existing work saved, fetch and switch to `codex/agent-wallet-testnet`, install its locked dependencies, then run `pnpm agent`. Do not discard local changes to switch branches.
+
+Open **http://127.0.0.1:8787/agent** in the browser with your wallet extension. Keep the terminal open. A browser preview without extensions can use gateway mode, but cannot show your wallet accounts.
+
+## 2. Connect your Testnet account
+
+1. Select **FLOP wallet** under **Payment source**.
+2. Choose your extension, then select **Connect wallet**.
+3. Allow the extension to share the intended account with the local app.
+4. Select that account under **Choose account**.
+
+**You should see:** the public account, reported spendable balance and a finalized Testnet block. Connecting is read-only: it does not sign a transaction, reserve chain funds or prove reward eligibility. Your transaction key stays in the extension.
+
+## 3. Choose the work and miner
+
+1. Under **Choose a serving miner**, enter the operator's **Miner SS58 account** and **Miner session endpoint**. Use the public HTTPS root address, without `/session/open`, a query or a fragment. Local/private endpoints are refused.
+2. Choose **Custom task**, **Release summary** or **Explain logs**, then add public input.
+3. Enter the exact **Verified model name or hash** supplied by the operator.
+4. Open **Spending limit** and choose the escrow amount. Set a separate **Chain fee allowance**.
+
+**Understand the amount:** cooperative settlement pays the **full escrow**, including the protocol burn. It is not a metered maximum with unused capacity automatically refunded. Chain fees are additional. The fee allowance is checked against estimates before signing and again before submission; it is **not an on-chain maximum fee guarantee**.
+
+The miner's force-open minimum can exceed the default amount. BLACKBOX will refuse an insufficient escrow; it will not raise your amount automatically. The shared local daily cap is **1 test FLOP** and includes wallet fee allowances.
+
+## 4. Review before signing
+
+Select **Review run**. BLACKBOX reads the network, account, miner readiness and model data and prepares the exact session. It does not sign or send an inference request.
+
+Check the right-hand panel:
+
+- Your account, serving miner, endpoint and model.
+- **Escrow (full payment)**, minimum escrow, estimated chain fee and fee allowance.
+- Channel, model hash, lifetime and approval expiry.
+- **Exact content to send**, with no secrets in it.
+
+If anything is wrong, choose **Edit task** or **Cancel unsigned wallet preview**. An unsigned preview may also expire. After restarting the Runner, cancel the old unsigned preview and explicitly prepare a new one; it cannot resume automatically.
+
+## 5. Approve one session
+
+Select **Confirm and run** only when the preview is correct. The wallet asks you to approve one FLOP Testnet channel-opening transaction for that exact session. Review the transaction in the extension before accepting it.
+
+After approval, the Runner can submit that transaction once, request one verified turn from the chosen miner and attempt cooperative settlement. It will not automatically start another session or request another chain signature. Refusing the wallet prompt does not trigger a replacement request.
+
+**This step spends test funds.** It is deliberately separate from connecting and reviewing.
+
+## 6. Read the result and payment record
+
+Read **Model response**, then open **Run record** or **My runs**.
+
+| Status | Meaning / next action |
+| --- | --- |
+| **Complete** | The result and the exact cooperative settlement were matched in finalized Testnet history. Reward credit is still unverified. |
+| **Payment finalized · output unavailable** | Payment was matched in finalized history, but the answer was not recovered. The task is not run again. |
+| **Outcome unknown** | Do not resend or open a replacement session. Open the existing record and select **Check status**. New spending stays paused. |
+| **Refund finalized** | An exact refund event was found in finalized history. Chain fees may still have been spent. The Runner did not initiate a refund automatically. |
+| **Stop waiting** / disconnect | Stops local waiting or account connection; it does not undo submitted work, close escrow or guarantee a refund. |
+
+**Check status is read-only.** This preview has no automatic timeout, refund or force-settlement transaction. If the cooperative flow cannot finish, recovery may require a separately reviewed official tool and an explicit human action. Do not edit local records or retry a transaction to bypass an uncertain outcome. The read-only history scan is bounded; an old session may remain unresolved here even if later recovery happened elsewhere.
+
+## If you get stuck
+
+| Problem | Next step |
+| --- | --- |
+| No supported extension detected | Open the local address in the browser where the extension is installed, then reload. |
+| No account appears | Share a native SS58 Testnet account with the app in the extension. An EVM-only account is insufficient. |
+| Miner unavailable or not ready | Confirm its public root endpoint, model and active calibration with the operator. No escrow is opened during this check. |
+| Escrow below minimum | Review the displayed minimum and choose an amount explicitly within your budget. |
+| Balance or fee allowance insufficient | Check test funds, reserve and fee estimate. BLACKBOX will not top up or increase the amount for you. |
+| Testnet runtime unsupported | Wait for a reviewed SDK update. Do not bypass the runtime or genesis guard. |
+| Account changed after review | Cancel the unsigned preview and prepare again for the intended account. |
+| Pending payment after a restart | Keep the existing record and use **Check status**. Do not delete history or resend. |
+
+## What this does and does not prove
+
+Wallet mode uses the official [FLOP SDK 0.14.0](https://github.com/flop-labs/network/releases/tag/sdk%2Fv0.14.0), pinned in the lockfile, against `wss://testnet.flop.network/`. It checks the expected Testnet genesis and the SDK's supported runtime versions. Runtime `1014042` passed the read-only compatibility check during this implementation; that is not proof of a completed paid run.
+
+A wallet transaction establishes payment authority for that session. It does not link a Technocore DID, enroll you in a rewards program or guarantee an airdrop. Spend directed to a miner under your control is not independent demand. Check the current [official Testnet rules](https://flop.finance/testnet/) before interpreting activity as eligible participation.
+
+Prompts, answers and recovery material are private local working data under ignored `blackbox/state/deal-hub/agent/`. Recovery material includes an ephemeral session key used for receipts, separate from the wallet transaction key. **Do not publish raw state files, pairing files or run folders.**
+
+[Runner setup](AGENT_RUNNER_GUIDE.md) · [Limits and recovery reference](reference/AGENT_RUNNER_DETAILS.md) · [README](../README.md)

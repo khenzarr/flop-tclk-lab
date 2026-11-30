@@ -25,7 +25,15 @@ export class AgentStore {
     const path = this.path(run.id); const temporary = `${path}.${randomUUID()}.tmp`;
     const file = await open(temporary, 'wx', 0o600);
     try { await file.writeFile(`${JSON.stringify(run)}\n`); await file.sync(); } finally { await file.close(); }
-    await rename(temporary, path);
+    // Windows readers may briefly hold the destination without delete sharing.
+    // Retry only this same atomic file replacement; never delete the old record or replay work.
+    for (let attempt = 0; ; attempt++) {
+      try { await rename(temporary, path); break; }
+      catch (error) {
+        if (process.platform !== 'win32' || !['EPERM', 'EACCES', 'EBUSY'].includes(error.code) || attempt >= 5) throw error;
+        await new Promise(resolve => setTimeout(resolve, 20 * (attempt + 1)));
+      }
+    }
     try { const dir = await open(this.root, 'r'); try { await dir.sync(); } finally { await dir.close(); } } catch {}
     return structuredClone(run);
   }

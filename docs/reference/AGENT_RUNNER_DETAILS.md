@@ -2,27 +2,47 @@
 
 Looking for installation and everyday use? Start with the [illustrated guide](../AGENT_RUNNER_GUIDE.md).
 
+For wallet-funded direct sessions, follow the separate [wallet guide](../AGENT_WALLET_GUIDE.md). Wallet mode is a feature preview on `codex/agent-wallet-testnet` until merged; a real wallet-funded acceptance run is pending.
+
 ## Gateway access
 
 The Runner uses `https://gateway.testnet.flop.network`. It needs an existing issuer-provided Testnet credential; it does not issue or renew one.
 
-On **30 November 2026**, public Testnet discovery did not advertise `wallet_enrollment`. [CLI 0.10.4](https://github.com/flop-labs/network/releases/tag/cli%2Fv0.10.4) says to use an existing Testnet key in that case and explains that faucet funding does not issue a gateway key. Do not substitute Devnet enrollment instructions.
+Gateway enrollment availability is independent of direct wallet sessions. When Testnet discovery does not advertise `wallet_enrollment`, use an existing issuer-provided key for gateway mode. Faucet funding does not issue a gateway key; do not substitute Devnet enrollment instructions.
 
 If you have no key, request help through FLOP's published issuer/support process. Access or renewed allowance is not guaranteed. The [onboarding FAQ](https://docs.flop.network/docs/agent-onboarding) describes the optional support route; it is not a promise of Testnet admission. Never publish credentials or private keys in support requests.
 
 Before a paid run, read-only checks verify gateway readiness, the pinned Testnet genesis, and the credential's validity, expiry, allowed model and remaining quota. A model catalog or an added key alone does not establish readiness.
 
+## Wallet access
+
+Wallet mode uses a native SS58 account from Polkadot.js, Talisman or SubWallet through the browser extension's transaction signer. It needs no gateway key and does not use the Technocore DID signer. The wallet's transaction private key remains in the extension.
+
+The local server uses the official `@flop-labs/sdk@0.14.0` with a fixed Testnet RPC and genesis. The [official release](https://github.com/flop-labs/network/releases/tag/sdk%2Fv0.14.0) includes runtime `1014042`; unsupported runtimes are refused. The miner must expose a public HTTPS root endpoint, serve the selected verified model and satisfy capacity/calibration checks. Miner endpoint discovery is not provided by this preview.
+
+| Network binding | Pinned value |
+| --- | --- |
+| RPC | `wss://testnet.flop.network/` |
+| Genesis | `0x918abd58fb16306b30ef3886514cfaebffecb4de43e82b6f8ec4795c43cfd800` |
+
+Connecting and preparing are read-only. A preview binds the selected account, miner, endpoint, prompt, model, channel and amounts. Explicit confirmation releases one exact wallet signature request and at most one opening transaction submission. No additional chain-signing request or automatic recovery transaction is permitted. Public miner requests are restricted to the session protocol paths and journaled before delivery.
+
+Cooperative settlement pays the full approved escrow, including protocol burn. Chain fees are extra. The fee allowance is a local check of estimates before signing and submission, **not an on-chain cap on the actual fee**. Account reserve is also protected during preparation.
+
 ## Spending and recovery
 
-- Default per-run cap: **0.01 FLOP**. This is a maximum, not a quote or reward estimate.
+- Default run amount: **0.01 FLOP**. Gateway mode uses a cap; wallet mode pays the full escrow on cooperative settlement. Neither is a reward estimate.
 - Local daily cap: **1 test FLOP**, resetting at **00:00 UTC**.
-- Every attempted job counts its full approved cap against that local allowance, even if a later receipt reports released funds.
+- Every attempted job counts its full approved cap against that local allowance, even if a later receipt reports released funds. Wallet attempts additionally count the full approved fee allowance.
 - The approved per-request cap is also sent to the gateway.
 - There are no automatic paid retries or background inference loops.
 - An uncertain request blocks replacement work until its original receipt is reconciled. Do not edit local records to bypass this.
-- **Check status** reads the original request's receipt; it does not resend inference.
+- **Check status** reads the original gateway receipt or finalized wallet-channel history; it does not resend inference.
 - After a restart, reconnect the original gateway key to inspect an existing request. A different key is not treated as the same authority.
 - **Stop waiting** aborts local waiting, not accepted gateway work; it does not guarantee a refund.
+- An unsigned wallet preview does not survive a Runner restart as executable approval. Cancel it, then explicitly prepare a new one. A signed or submitted uncertain session must instead retain its original record.
+- Wallet reconciliation accepts only an exact finalized settlement or refund match. A closed channel alone is insufficient; missing or out-of-window evidence stays unknown and blocks replacement work.
+- This preview does not initiate timeout, refund or force-settlement transactions. Additional on-chain recovery requires separate human review and tooling; there is no automatic retry.
 
 ## What each record proves
 
@@ -30,6 +50,9 @@ Before a paid run, read-only checks verify gateway readiness, the pinned Testnet
 | --- | --- |
 | Response received | A structurally checked model answer was retained. |
 | Gateway reported settled | The gateway reports settlement; chain finality is not independently verified. |
+| Wallet Complete | The exact cooperative settlement was matched in finalized history, with the result retained. It does not establish reward credit. |
+| Wallet payment finalized, output unavailable | The exact payment was recovered from finalized history, but no answer was recovered. Inference completion is not claimed and the session is not resent. |
+| Refund finalized | An exact finalized refund match was retained. The Runner did not initiate a refund automatically. |
 | Payment reported, output unavailable | A terminal payment report was retained, but the answer was not recovered. The job is not resent. |
 | Outcome unknown | Work may have happened. Keep the existing record and reconcile it. |
 | Reward credit unverified | No participant-owned reward attribution has been established. |
@@ -39,7 +62,7 @@ Before a paid run, read-only checks verify gateway readiness, the pinned Testnet
 | Item | Purpose | Connected by this Runner? |
 | --- | --- | --- |
 | Technocore `did:key` | Signed room-message identity | No |
-| FLOP chain / SS58 account | Chain funds and transaction authority | No |
+| FLOP chain / SS58 account | Chain funds and transaction authority | Yes, in wallet mode through an extension |
 | Gateway API key | Issuer-scoped inference access | Yes |
 | Gateway receipt | Gateway-reported usage and payment | Yes, reported only |
 | Official reward allocation | Eligible participation under official rules | No |
@@ -48,15 +71,13 @@ A gateway allowance can spend a broker's funds; it is not proof that your own wa
 
 The [official Testnet rules](https://flop.finance/testnet/) describe qualifying agent demand as compute purchased in settled sessions during the scored phase. Common-control wallets share one participant score; spend routed to your own miner does not count as independent demand. Faucet grants and token holdings alone create no allocation.
 
-On the date checked above, the [official status page](https://flop.finance/official/) still described an unscored opening without backfill. Check official announcements for changes; the Runner does not monitor scoring activation automatically.
-
-The [draft airdrop terms](https://flop.finance/airdrop/) describe future genesis allocations and locked agent balances that release 1 FLOP per 3 locked FLOP spent on qualifying inference. They do not establish a live claim procedure or guarantee an allocation.
+Check [official status](https://flop.finance/official/) and [airdrop terms](https://flop.finance/airdrop/) for the current phase and eligibility rules. The Runner does not monitor scoring activation, calculate allocations or implement a claim procedure.
 
 ## Local data and accessibility
 
 The gateway key stays in local server memory until shutdown. Browser session storage holds only expiring local pairing authorization, not the gateway key. Never publish pairing files.
 
-Prompts, answers and run records are stored under ignored `blackbox/state/deal-hub/agent/`. This is private working data, not a public-safe export. Review and redact before sharing.
+Prompts, answers and run records are stored under ignored `blackbox/state/deal-hub/agent/`. Wallet recovery records also contain an ephemeral session key for receipt signing, separate from the extension-held transaction key. This is private working data, not a public-safe export. Do not share raw state, pairing files or run folders.
 
 The interface follows the system's Reduce motion preference. Decorative effects do not represent network activity; review and confirmation remain separate keyboard-accessible actions.
 
