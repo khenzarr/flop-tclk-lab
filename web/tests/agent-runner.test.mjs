@@ -635,3 +635,19 @@ test('fee estimates are ignored when malformed or attached to a different error 
     assert.equal(h.calls.filter(item => /walletRun|walletSign/.test(item.path)).length, 0); h.app.dispose();
   }
 });
+
+test('an interrupted miner request preserves the unknown payment and displays its retained safe cause', async () => {
+  const interrupted = { ...baseRun, funding: 'wallet', status: 'UNKNOWN', errorCode: 'MINER_REQUEST_ABORTED',
+    walletPlan: { channelId: `0x${'a1'.repeat(32)}` }, journal: [{ kind: 'wallet-sign' }, { kind: 'chain-submit' }] };
+  const h = await harness({ initialRuns: [interrupted], spendingFrozen: true });
+  await h.elements.get('history-list').children[0].listeners.click();
+  assert.equal(h.elements.get('run-status').textContent, 'Wallet outcome unknown');
+  assert.match(h.elements.get('run-explanation').textContent, /miner request was interrupted.*payment may remain locked.*Check status only reads.*does not retry work or send a refund transaction/);
+  assert.doesNotMatch(h.elements.get('run-explanation').textContent, /was refunded|payment finalized|No transaction was sent/);
+  const facts = h.elements.get('record-facts').children.map(row => row.children.map(node => node.textContent).join(' ')).join(' ');
+  assert.match(facts, /Stored error code MINER_REQUEST_ABORTED/);
+  assert.match(facts, /Wallet signature requests 1.*Chain submission attempts 1.*Miner HTTP attempts 0/);
+  assert.equal(h.elements.get('reconcile-run').hidden, false); assert.equal(h.elements.get('approval-actions').hidden, true);
+  assert.equal(h.elements.get('prepare-task').disabled, true);
+  assert.equal(interrupted.status, 'UNKNOWN'); assert.equal(h.calls.length, 1); h.app.dispose();
+});

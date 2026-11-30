@@ -85,6 +85,7 @@ const ERROR_COPY = Object.freeze({
   WALLET_READ_TIMEOUT: 'A required read timed out. Review the existing record; no automatic transaction retry was made.',
   WALLET_REQUEST_REFUSED: 'This wallet action was refused. Check the account, session fields and existing record. Private diagnostic details are not exposed.',
   MINER_DNS_REFUSED: 'The miner address was not accepted as a public HTTPS destination.',
+  MINER_REQUEST_ABORTED: 'The miner request was interrupted. The existing session payment may remain locked. Check status only reads the original session; it does not retry work or send a refund transaction.',
 });
 const RECEIPT_COPY = Object.freeze({
   UNVERIFIED: 'The gateway payment record is unverified. A model response alone is not settlement evidence.',
@@ -332,6 +333,7 @@ export function createAgentApp({ document, location, history, sessionStorage, fe
     } else if (run.funding === 'wallet' && run.status === 'UNKNOWN') {
       label = 'Wallet outcome unknown';
       explanation = 'The wallet session outcome is unconfirmed. A chain submission or miner request may have happened. Check the original record and its stored error code; do not submit a replacement. No automatic retry was made.';
+      if (publicErrorCode === 'MINER_REQUEST_ABORTED') explanation += ` ${ERROR_COPY.MINER_REQUEST_ABORTED}`;
     }
     byId('result-empty').hidden = true; byId('run-preview').hidden = false;
     byId('result-title').textContent = run.status === 'PREPARED' ? 'One final check.' : run.status === 'OUTPUT_RECEIVED' ? 'Your response is ready.' : label;
