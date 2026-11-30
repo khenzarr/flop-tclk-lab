@@ -18,6 +18,7 @@ const intent = { version: 1, genesisHash: TESTNET_GENESIS, agent: pair.address, 
   registryModel: 'Fixture', registryVersion: '1', channelId: zero, sessionSeed: zero, nonce: '9', escrow: '2000', maxDuration: '1200',
   modelHash: zero, measuredRoot: zero, decodePolicyHash: zero, precision: 1, preparedBlock: '100' };
 const draft = { address: pair.address, miner: other.address, endpoint: 'https://fixture-miner.example', model: 'fixture/model', prompt: 'Fixture public task.', maxCostRaw: '2000', maxFeeRaw: '100' };
+const { assertFinalizedHeadFresh } = await import(new URL('./compute-channel/flop-submitter.js', import.meta.resolve('@flop-labs/sdk')));
 
 function harness({ badGenesis = false, badSpec = false, badSignature = false, fee = 2n, balance = 10000n, state = 'Closed', events = [], chainCall, performRecovery = false, endpointFailure } = {}) {
   const counts = { connect: 0, disconnect: 0, signature: 0, broadcast: 0, posts: 0, reads: 0, feeReads: 0, hooks: [], saved: [] };
@@ -102,6 +103,30 @@ test('unreachable, unavailable and challenge-less miner endpoints refuse prepara
     await assert.rejects(() => h.adapter.prepare(draft, h.hooks), /WALLET_MINER_NOT_READY/);
     assert.equal(h.counts.saved.length, 0); assert.equal(h.counts.signature, 0); assert.equal(h.counts.broadcast, 0);
     assert.equal(h.counts.posts, 0); assert.equal(h.counts.reads, 1); assert.equal(h.counts.disconnect, 1);
+  }
+});
+
+test('official stale or future finalized timestamp refuses before an approval preview is saved', async () => {
+  for (const lagMs of [17000, -17000]) {
+    const h = harness(); const now = 1796040000000;
+    h.api.consts.babe = { expectedBlockTime: val(1000) };
+    (await h.api.at()).query.timestamp = { now: async () => val(now - lagMs) };
+    h.sdk.assertFinalizedHeadFresh = assertFinalizedHeadFresh; h.adapter.now = () => now;
+    await assert.rejects(h.adapter.prepare(draft, h.hooks), error => error.code === 'WALLET_FINALITY_STALE');
+    assert.equal(h.counts.saved.length, 0); assert.deepEqual(h.counts.hooks, []);
+    assert.equal(h.counts.signature + h.counts.broadcast + h.counts.posts, 0);
+  }
+});
+
+test('freshness refusal keeps its safe code before signing and after a wallet prompt without broadcasting', async () => {
+  for (const failOnCheck of [2, 3]) {
+    const h = harness(); let checks = 0;
+    h.sdk.assertFinalizedHeadFresh = async () => { if (++checks === failOnCheck) throw new Error('fixture private RPC diagnostic'); };
+    const prepared = await h.adapter.prepare(draft, h.hooks);
+    await assert.rejects(prepared.execute(), error => error.code === 'WALLET_FINALITY_STALE');
+    assert.equal(h.counts.broadcast + h.counts.posts, 0);
+    assert.equal(h.counts.signature, failOnCheck === 3 ? 1 : 0);
+    assert.deepEqual(h.counts.hooks, failOnCheck === 3 ? ['wallet-sign'] : []);
   }
 });
 

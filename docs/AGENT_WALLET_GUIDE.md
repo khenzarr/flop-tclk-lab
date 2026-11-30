@@ -95,6 +95,7 @@ Read **Model response**, then open **Run record** or **My runs**.
 | Escrow below minimum | Review the displayed minimum and choose an amount explicitly within your budget. |
 | Balance or fee allowance insufficient | Check test funds, reserve and fee estimate. BLACKBOX will not top up or increase the amount for you. |
 | Testnet runtime unsupported | Wait for a reviewed SDK update. Do not bypass the runtime or genesis guard. |
+| Finalized head stale or unverifiable | Check the Testnet RPC and local clock. Approval is refused while a safe transaction lifetime cannot be established; do not bypass the check. |
 | Account changed after review | Cancel the unsigned preview and prepare again for the intended account. |
 | Pending payment after a restart | Keep the existing record and use **Check status**. Do not delete history or resend. |
 

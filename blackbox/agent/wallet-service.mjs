@@ -20,6 +20,42 @@ export const WALLET_SAFE_CODES = new Set(['WALLET_NOT_CONNECTED', 'WALLET_BUSY',
   'WALLET_SETTLEMENT_UNKNOWN', 'WALLET_PREPARATION_REFUSED', 'WALLET_EXECUTION_REFUSED', 'WALLET_REQUEST_REFUSED',
   'MINER_DNS_REFUSED', 'MINER_REQUEST_ABORTED', 'MINER_REDIRECT_REFUSED']);
 const safeCodes = WALLET_SAFE_CODES;
+const genericFailureCodes = new Set(['WALLET_PREPARATION_REFUSED', 'WALLET_EXECUTION_REFUSED', 'WALLET_REQUEST_REFUSED', 'WALLET_RECOVERY_REQUIRED']);
+const ownData = (value, key) => {
+  try {
+    const descriptor = Object.getOwnPropertyDescriptor(value, key);
+    return descriptor && Object.hasOwn(descriptor, 'value') ? descriptor.value : undefined;
+  } catch { return undefined; }
+};
+
+// Only known public codes escape SDK wrappers. Never inspect getters, stacks or raw diagnostic text.
+export function classifyWalletFailure(error, fallback = 'WALLET_EXECUTION_REFUSED') {
+  const stack = [{ value: error, depth: 0 }]; const seen = new Set(); let generic;
+  for (let count = 0; stack.length && count < 12; count++) {
+    const { value, depth } = stack.pop();
+    if (!value || typeof value !== 'object' || seen.has(value)) continue;
+    seen.add(value);
+    for (const key of ['code', 'message']) {
+      const code = ownData(value, key);
+      if (typeof code !== 'string' || !safeCodes.has(code)) continue;
+      const minimum = code === 'WALLET_ESCROW_TOO_LOW' ? ownData(value, 'minimumEscrowRaw') : undefined;
+      const result = { code, ...(typeof minimum === 'string' && /^[1-9][0-9]{0,39}$/.test(minimum) ? { minimumEscrowRaw: minimum } : {}) };
+      if (!genericFailureCodes.has(code)) return result;
+      generic ??= result;
+    }
+    if (depth >= 4) continue;
+    const errors = ownData(value, 'errors');
+    let aggregate = false; try { aggregate = Array.isArray(errors); } catch { /* Revoked proxies are not diagnostic data. */ }
+    if (aggregate) {
+      const length = ownData(errors, 'length');
+      for (let index = Math.min(Number.isSafeInteger(length) ? length : 0, 4) - 1; index >= 0; index--) {
+        stack.push({ value: ownData(errors, String(index)), depth: depth + 1 });
+      }
+    }
+    stack.push({ value: ownData(value, 'cause'), depth: depth + 1 });
+  }
+  return generic ?? { code: safeCodes.has(fallback) ? fallback : 'WALLET_EXECUTION_REFUSED' };
+}
 const publicPlanFields = ['channelId', 'nonce', 'callHex', 'escrowRaw', 'feeEstimateRaw', 'feeAllowanceRaw', 'agentAddress',
   'miner', 'endpoint', 'model', 'modelHash', 'measuredRoot', 'decodePolicyHash', 'precision', 'maxDuration', 'genesisHash',
   'rpc', 'specVersion', 'accountNonce', 'promptSha256', 'finalizedBlock', 'minimumEscrowRaw', 'endpointReadiness'];
@@ -118,10 +154,10 @@ export class WalletService {
       return walletView(result);
     } catch (error) {
       await dispose(this.handles.get(id)); this.handles.delete(id);
-      const value = await this.update(id, run => { if (!pendingSpend(run) && !['CANCELED', 'REJECTED'].includes(run.status)) { run.status = 'REJECTED'; run.errorCode = safeCodes.has(error.message) ? error.message : 'WALLET_PREPARATION_REFUSED'; } });
+      const failure = classifyWalletFailure(error, 'WALLET_PREPARATION_REFUSED');
+      const value = await this.update(id, run => { if (!pendingSpend(run) && !['CANCELED', 'REJECTED'].includes(run.status)) { run.status = 'REJECTED'; run.errorCode = failure.code; } });
       if (value.status === 'REJECTED') throw Object.assign(new Error(value.errorCode, { cause: error }),
-        value.errorCode === 'WALLET_ESCROW_TOO_LOW' && typeof error.minimumEscrowRaw === 'string' && /^[1-9][0-9]{0,39}$/.test(error.minimumEscrowRaw)
-          ? { minimumEscrowRaw: error.minimumEscrowRaw } : {});
+        value.errorCode === 'WALLET_ESCROW_TOO_LOW' && failure.minimumEscrowRaw ? { minimumEscrowRaw: failure.minimumEscrowRaw } : {});
       throw error;
     }
   }
@@ -165,7 +201,7 @@ export class WalletService {
         await this.update(body.id, run => {
           const submitted = run.journal.some(item => item.kind === 'chain-submit' || item.kind === 'miner-post');
           run.status = submitted ? 'UNKNOWN' : 'REJECTED';
-          run.errorCode = safeCodes.has(error.message) ? error.message : submitted ? 'WALLET_RECOVERY_REQUIRED' : 'WALLET_EXECUTION_REFUSED';
+          run.errorCode = classifyWalletFailure(error, submitted ? 'WALLET_RECOVERY_REQUIRED' : 'WALLET_EXECUTION_REFUSED').code;
           run.finishedAt = new Date(this.now()).toISOString();
         });
       } finally {

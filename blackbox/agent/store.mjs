@@ -3,6 +3,17 @@ import { resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 
 const queues = new Map();
+const fileQueues = new Map();
+
+// Node readers on Windows can prevent replacing an open destination. Serialize
+// this process's reads with its atomic replacement, including across store instances.
+async function fileOperation(path, action) {
+  const previous = fileQueues.get(path) ?? Promise.resolve();
+  const operation = previous.catch(() => {}).then(action);
+  fileQueues.set(path, operation);
+  try { return await operation; }
+  finally { if (fileQueues.get(path) === operation) fileQueues.delete(path); }
+}
 
 export class AgentStore {
   constructor(root) { this.root = resolve(root, 'agent'); }
@@ -11,8 +22,10 @@ export class AgentStore {
     return resolve(this.root, `${id}.json`);
   }
   async read(id) {
-    try { return JSON.parse(await readFile(this.path(id), 'utf8')); }
-    catch (error) { if (error.code === 'ENOENT') throw new Error('RUN_NOT_FOUND'); throw error; }
+    return fileOperation(this.path(id), async () => {
+      try { return JSON.parse(await readFile(this.path(id), 'utf8')); }
+      catch (error) { if (error.code === 'ENOENT') throw new Error('RUN_NOT_FOUND'); throw error; }
+    });
   }
   async list() {
     await mkdir(this.root, { recursive: true, mode: 0o700 });
@@ -22,20 +35,23 @@ export class AgentStore {
     return runs.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   }
   async save(run) {
-    const path = this.path(run.id); const temporary = `${path}.${randomUUID()}.tmp`;
-    const file = await open(temporary, 'wx', 0o600);
-    try { await file.writeFile(`${JSON.stringify(run)}\n`); await file.sync(); } finally { await file.close(); }
-    // Windows readers may briefly hold the destination without delete sharing.
-    // Retry only this same atomic file replacement; never delete the old record or replay work.
-    for (let attempt = 0; ; attempt++) {
-      try { await rename(temporary, path); break; }
-      catch (error) {
-        if (process.platform !== 'win32' || !['EPERM', 'EACCES', 'EBUSY'].includes(error.code) || attempt >= 5) throw error;
-        await new Promise(resolve => setTimeout(resolve, 20 * (attempt + 1)));
+    const path = this.path(run.id);
+    return fileOperation(path, async () => {
+      const temporary = `${path}.${randomUUID()}.tmp`;
+      const file = await open(temporary, 'wx', 0o600);
+      try { await file.writeFile(`${JSON.stringify(run)}\n`); await file.sync(); } finally { await file.close(); }
+      // Other Windows processes may briefly hold the destination without delete sharing.
+      // Retry only this same atomic file replacement; never delete the old record or replay work.
+      for (let attempt = 0; ; attempt++) {
+        try { await rename(temporary, path); break; }
+        catch (error) {
+          if (process.platform !== 'win32' || !['EPERM', 'EACCES', 'EBUSY'].includes(error.code) || attempt >= 5) throw error;
+          await new Promise(resolve => setTimeout(resolve, 20 * (attempt + 1)));
+        }
       }
-    }
-    try { const dir = await open(this.root, 'r'); try { await dir.sync(); } finally { await dir.close(); } } catch {}
-    return structuredClone(run);
+      try { const dir = await open(this.root, 'r'); try { await dir.sync(); } finally { await dir.close(); } } catch {}
+      return structuredClone(run);
+    });
   }
   async transaction(action) {
     const previous = queues.get(this.root) ?? Promise.resolve();

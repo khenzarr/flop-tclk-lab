@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { AgentService } from '../agent/service.mjs';
-import { WalletService } from '../agent/wallet-service.mjs';
+import { classifyWalletFailure, WalletService } from '../agent/wallet-service.mjs';
 import { TESTNET_GENESIS } from '../agent/gateway.mjs';
 
 const address = `5${'A'.repeat(47)}`; const miner = `5${'B'.repeat(47)}`;
@@ -30,11 +30,12 @@ async function harness(options = {}) {
       lastPlan = plan;
       if (options.prepared) await options.prepared();
       return { plan, async execute() {
+        if (options.executeError) throw options.executeError;
         await hooks.beforeWrite('wallet-sign'); calls.signature++;
         const signed = await hooks.signPayload({ address: value.address, genesisHash: TESTNET_GENESIS, method: plan.callHex, era: '0x8500', tip: '0x00', ...options.payload });
         assert.equal(signed.signature, signature);
         await hooks.beforeWrite('chain-submit', { txHash: `0x${'12'.repeat(32)}` }); calls.chain++;
-        if (options.failAfterChain) throw new Error('SECRET ambiguous network details');
+        if (options.failAfterChain) throw options.afterChainError ?? new Error('SECRET ambiguous network details');
         for (const path of ['/session/open', '/session/turn', '/session/ack', '/session/checkpoint', '/session/close']) { await hooks.beforeWrite('miner-post', { path }); calls.post++; }
         await hooks.saveVerified({ output: '0x01' }, { agentReceiptSig: '0x02' });
         if (options.duplicatePost) await hooks.beforeWrite('miner-post', { path: '/session/turn' });
@@ -67,6 +68,60 @@ test('wallet connection and idempotent exact preview perform zero signature, cha
     assert.doesNotMatch(JSON.stringify(one), /sessionSeed|privateIntent|privateClaim/);
     assert.doesNotMatch(JSON.stringify(await h.service.status()), /sessionSeed|privateIntent/);
     await assert.rejects(h.wallet.prepare({ ...input, input: 'Different' }), /TASK_ID_CONFLICT/);
+  } finally { await h.cleanup(); }
+});
+
+test('known wallet codes survive bounded SDK cause and AggregateError wrappers without diagnostic leakage', () => {
+  const cause = Object.assign(new Error('WALLET_ACCOUNT_NONCE_CHANGED'), { stack: 'PRIVATE_STACK', password: 'PRIVATE_PASSWORD' });
+  const sdk = new Error('open submission outcome unknown (channel PRIVATE_CHANNEL)', { cause }); sdk.name = 'DirectSessionError';
+  assert.deepEqual(classifyWalletFailure(sdk), { code: 'WALLET_ACCOUNT_NONCE_CHANGED' });
+  const aggregate = new AggregateError([sdk, new Error('WALLET_AUTOMATIC_RECOVERY_REFUSED')], 'PRIVATE_AGGREGATE');
+  assert.deepEqual(classifyWalletFailure(aggregate), { code: 'WALLET_ACCOUNT_NONCE_CHANGED' });
+  assert.deepEqual(classifyWalletFailure(new Error('WALLET_EXECUTION_REFUSED', { cause })), { code: 'WALLET_ACCOUNT_NONCE_CHANGED' });
+  const minimum = Object.assign(new Error('WALLET_ESCROW_TOO_LOW'), { minimumEscrowRaw: '1248759920605350000', privateState: 'PRIVATE_SEED' });
+  assert.deepEqual(classifyWalletFailure(new Error('PRIVATE_OUTER', { cause: minimum })),
+    { code: 'WALLET_ESCROW_TOO_LOW', minimumEscrowRaw: '1248759920605350000' });
+  assert.doesNotMatch(JSON.stringify(classifyWalletFailure(aggregate)), /PRIVATE_/);
+});
+
+test('classification terminates on cycles and ignores getters, unknown strings and over-deep causes', () => {
+  let touched = 0; const cyclic = {}; Object.defineProperty(cyclic, 'cause', { value: cyclic });
+  for (const name of ['message', 'code', 'errors', 'stack']) Object.defineProperty(cyclic, name, { get() { touched++; throw new Error('PRIVATE_GETTER'); } });
+  assert.deepEqual(classifyWalletFailure(cyclic), { code: 'WALLET_EXECUTION_REFUSED' }); assert.equal(touched, 0);
+  assert.deepEqual(classifyWalletFailure(new Error('PRIVATE_SECRET WALLET_FEE_ALLOWANCE_EXCEEDED')), { code: 'WALLET_EXECUTION_REFUSED' });
+  let deep = new Error('WALLET_ACCOUNT_NONCE_CHANGED'); for (let i = 0; i < 8; i++) deep = new Error('PRIVATE_WRAPPER', { cause: deep });
+  assert.deepEqual(classifyWalletFailure(deep, 'WALLET_RECOVERY_REQUIRED'), { code: 'WALLET_RECOVERY_REQUIRED' });
+  const aggregate = new AggregateError(Array.from({ length: 100 }, () => new Error('PRIVATE_ARRAY')), 'PRIVATE_AGGREGATE');
+  aggregate.errors[99] = new Error('WALLET_ACCOUNT_NONCE_CHANGED');
+  assert.deepEqual(classifyWalletFailure(aggregate), { code: 'WALLET_EXECUTION_REFUSED' });
+});
+
+test('wrapped pre-sign refusal retains a public code and zero-side-effect journal without resetting its attempt', async () => {
+  const cause = new Error('WALLET_ACCOUNT_NONCE_CHANGED');
+  const wrapped = new Error('open submission outcome unknown PRIVATE_PATH PRIVATE_SEED', { cause }); wrapped.name = 'DirectSessionError';
+  const h = await harness({ executeError: wrapped });
+  try {
+    const run = await h.wallet.prepare(draft()); await h.wallet.run({ id: run.id, approvalHash: run.approvalHash });
+    const refused = await until(() => h.wallet.progress({ id: run.id }), value => value.status === 'REJECTED');
+    assert.equal(refused.errorCode, 'WALLET_ACCOUNT_NONCE_CHANGED'); assert.deepEqual(refused.journal, []);
+    assert.equal(h.calls.signature + h.calls.chain + h.calls.post, 0);
+    assert.equal((await h.service.store.read(run.id)).walletAttempted, true);
+    assert.doesNotMatch(JSON.stringify(refused), /PRIVATE_|cause|stack|sessionSeed/);
+    await assert.rejects(h.wallet.run({ id: run.id, approvalHash: run.approvalHash }), /RUN_ALREADY_ATTEMPTED/);
+    const next = await h.wallet.prepare(draft({ maxCostFlop: '0.95' }));
+    await assert.rejects(h.wallet.run({ id: next.id, approvalHash: next.approvalHash }), /DAILY_BUDGET_REACHED/);
+  } finally { await h.cleanup(); }
+});
+
+test('a wrapped cause after submission stays UNKNOWN with its existing journal and safe stored reason', async () => {
+  const h = await harness({ failAfterChain: true, afterChainError: new Error('PRIVATE_WRAPPER', { cause: new Error('WALLET_RUNTIME_CHANGED') }) });
+  try {
+    const run = await h.wallet.prepare(draft()); const unknown = await approve(h, run);
+    assert.equal(unknown.status, 'UNKNOWN'); assert.equal(unknown.errorCode, 'WALLET_RUNTIME_CHANGED');
+    assert.equal(unknown.journal.filter(item => item.kind === 'chain-submit').length, 1);
+    assert.equal(h.calls.signature, 1); assert.equal(h.calls.chain, 1); assert.equal(h.calls.post, 0);
+    assert.equal((await h.service.status()).spendingFrozen, true);
+    assert.doesNotMatch(JSON.stringify(unknown), /PRIVATE_|cause|stack/);
   } finally { await h.cleanup(); }
 });
 

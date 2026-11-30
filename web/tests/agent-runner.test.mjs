@@ -393,3 +393,38 @@ test('invalid review input stays visible and cannot revive an earlier approval',
   assert.match(h.elements.get('task-feedback').textContent, /Check the required task fields/);
   assert.equal(h.calls.length, requests); h.app.dispose();
 });
+
+test('refused wallet records display only the retained safe cause and actual attempt counters', async () => {
+  const refused = { ...baseRun, funding: 'wallet', status: 'REJECTED', errorCode: 'WALLET_FINALITY_STALE',
+    walletPlan: { channelId: `0x${'a1'.repeat(32)}` }, journal: [] };
+  const h = await harness({ initialRuns: [refused] });
+  await h.elements.get('history-list').children[0].listeners.click();
+  assert.equal(h.elements.get('run-status').textContent, 'Wallet session refused');
+  assert.match(h.elements.get('run-explanation').textContent, /finalized head is stale.*not broadcast/);
+  assert.doesNotMatch(h.elements.get('run-explanation').textContent, /Check access and model/);
+  const facts = h.elements.get('record-facts').children.map(row => row.children.map(node => node.textContent).join(' ')).join(' ');
+  assert.match(facts, /Stored error code WALLET_FINALITY_STALE/);
+  assert.match(facts, /Wallet signature requests 0.*Chain submission attempts 0.*Miner HTTP attempts 0/);
+  assert.equal(h.elements.get('approval-actions').hidden, true); assert.equal(h.calls.length, 1); h.app.dispose();
+});
+
+test('unknown wallet records never turn a pre-sign error label into proof that no submission happened', async () => {
+  const unknown = { ...baseRun, funding: 'wallet', status: 'UNKNOWN', errorCode: 'WALLET_FEE_ALLOWANCE_EXCEEDED',
+    walletPlan: {}, journal: [{ kind: 'chain-submit' }] };
+  const h = await harness({ initialRuns: [unknown] });
+  await h.elements.get('history-list').children[0].listeners.click();
+  assert.match(h.elements.get('run-explanation').textContent, /submission or miner request may have happened.*do not submit a replacement/);
+  assert.doesNotMatch(h.elements.get('run-explanation').textContent, /No new transaction was sent/);
+  assert.equal(h.elements.get('reconcile-run').hidden, false); h.app.dispose();
+});
+
+test('unknown wallet diagnostics stay private and historical generic refusal remains explicitly unknown', async () => {
+  for (const errorCode of ['PRIVATE_PATH SECRET_TOKEN WALLET_FINALITY_STALE', 'WALLET_EXECUTION_REFUSED']) {
+    const h = await harness({ initialRuns: [{ ...baseRun, funding: 'wallet', status: 'REJECTED', errorCode, walletPlan: {}, journal: [] }] });
+    await h.elements.get('history-list').children[0].listeners.click();
+    const display = h.elements.get('run-explanation').textContent + h.elements.get('record-facts').children.map(row => row.children.map(node => node.textContent).join(' ')).join(' ');
+    assert.doesNotMatch(display, /PRIVATE_PATH|SECRET_TOKEN|Check access and model/);
+    assert.match(h.elements.get('run-explanation').textContent, /specific public .*reason.*not retained|specific public failure reason is available/);
+    assert.equal(h.calls.length, 1); h.app.dispose();
+  }
+});
