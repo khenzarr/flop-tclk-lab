@@ -20,8 +20,8 @@ const intent = { version: 1, genesisHash: TESTNET_GENESIS, agent: pair.address, 
 const draft = { address: pair.address, miner: other.address, endpoint: 'https://fixture-miner.example', model: 'fixture/model', prompt: 'Fixture public task.', maxCostRaw: '2000', maxFeeRaw: '100' };
 const { assertFinalizedHeadFresh } = await import(new URL('./compute-channel/flop-submitter.js', import.meta.resolve('@flop-labs/sdk')));
 
-function harness({ badGenesis = false, badSpec = false, badSignature = false, fee = 2n, balance = 10000n, state = 'Closed', events = [], chainCall, performRecovery = false, endpointFailure } = {}) {
-  const counts = { connect: 0, disconnect: 0, signature: 0, broadcast: 0, posts: 0, reads: 0, feeReads: 0, hooks: [], saved: [] };
+function harness({ badGenesis = false, badSpec = false, badSignature = false, fee = 2n, balance = 10000n, state = 'Closed', events = [], chainCall, performRecovery = false, endpointFailure, endpointResults = [] } = {}) {
+  const counts = { connect: 0, disconnect: 0, signature: 0, broadcast: 0, posts: 0, reads: 0, feeReads: 0, prepares: 0, readOptions: [], hooks: [], saved: [] };
   let height = 100n; let currentFee = fee;
   const encodedPayload = new Uint8Array(300).fill(9);
   const at = { consts: { computeChannel: { unconsentedReservationTariff: val(1), maxUnconsentedSessionBlocks: val(1200) }, balances: { existentialDeposit: val(10) } },
@@ -45,6 +45,7 @@ function harness({ badGenesis = false, badSpec = false, badSignature = false, fe
     ComputeChannelChainClient: class { constructor(submitter) { this.submitter = submitter; } forceOpen() { return this.submitter.submit('computeChannel', 'forceOpen', []); } },
     createDirectSessionRuntime: async () => ({ snapshot: async () => ({ block: 100n, channel: { state: 'Open' } }) }),
     runDirectSession: async (options, runtime) => {
+      counts.prepares++;
       await options.onPrepared({ ...intent, escrow: options.maxFlop.toString() });
       if (performRecovery) return runtime.chain.submitter.submit('computeChannel', 'timeout', []);
       await runtime.chain.forceOpen();
@@ -57,6 +58,10 @@ function harness({ badGenesis = false, badSpec = false, badSignature = false, fe
     minerFetch: (_endpoint, options) => async (_url, request = {}) => {
       if (request.method === 'GET' && options.allowPost === false) {
         counts.reads++;
+        counts.readOptions.push({ timeoutMs: options.timeoutMs, signal: request.signal });
+        const result = endpointResults[counts.reads - 1];
+        if (result instanceof Error) throw result;
+        if (result instanceof Response) return result;
         if (endpointFailure === 'unreachable') throw new Error('fixture DNS/TLS failure');
         return new Response('', { status: endpointFailure === 'unavailable' ? 503 : 401,
           headers: endpointFailure === 'no-challenge' ? {} : { 'x-flop-session-challenge': 'fixture-challenge' } });
@@ -100,9 +105,60 @@ test('prepare durably saves private recovery intent but public preview never exp
 test('unreachable, unavailable and challenge-less miner endpoints refuse preparation before escrow or signing', async () => {
   for (const endpointFailure of ['unreachable', 'unavailable', 'no-challenge']) {
     const h = harness({ endpointFailure });
-    await assert.rejects(() => h.adapter.prepare(draft, h.hooks), /WALLET_MINER_NOT_READY/);
+    await assert.rejects(() => h.adapter.prepare(draft, h.hooks), {
+      code: endpointFailure === 'unreachable' ? 'WALLET_MINER_PROBE_UNAVAILABLE' : 'WALLET_MINER_NOT_READY',
+    });
     assert.equal(h.counts.saved.length, 0); assert.equal(h.counts.signature, 0); assert.equal(h.counts.broadcast, 0);
     assert.equal(h.counts.posts, 0); assert.equal(h.counts.reads, 1); assert.equal(h.counts.disconnect, 1);
+  }
+});
+
+test('transient miner preflight failures retry only a read and prepare once after a successful probe', async () => {
+  for (const code of ['MINER_REQUEST_TIMEOUT', 'MINER_NETWORK_UNAVAILABLE']) {
+    const h = harness({ endpointResults: [new Error(code)] });
+    const prepared = await h.adapter.prepare(draft, h.hooks);
+    try {
+      assert.equal(h.counts.reads, 2); assert.equal(h.counts.prepares, 1); assert.equal(h.counts.saved.length, 1);
+      assert.equal(prepared.plan.endpointReadiness, 'AUTH_CHALLENGE_ONLY');
+      assert.ok(h.counts.readOptions.every(value => value.timeoutMs === 30000 && value.signal instanceof AbortSignal));
+      assert.deepEqual(h.counts.hooks, []);
+      assert.deepEqual([h.counts.signature, h.counts.broadcast, h.counts.posts], [0, 0, 0]);
+    } finally { await prepared.dispose(); }
+  }
+});
+
+test('two transient probe failures retain a safe pre-escrow cause and never allocate intent or paid work', async () => {
+  for (const [transport, expected] of [['MINER_REQUEST_TIMEOUT', 'WALLET_MINER_PROBE_TIMEOUT'],
+    ['MINER_NETWORK_UNAVAILABLE', 'WALLET_MINER_PROBE_UNAVAILABLE']]) {
+    const h = harness({ endpointResults: [new Error(transport), new Error(transport)] });
+    await assert.rejects(h.adapter.prepare(draft, h.hooks), error => {
+      assert.equal(error.code ?? error.message, expected); return true;
+    });
+    assert.equal(h.counts.reads, 2); assert.equal(h.counts.prepares, 0); assert.deepEqual(h.counts.saved, []);
+    assert.ok(h.counts.readOptions.every(value => value.timeoutMs === 30000 && value.signal instanceof AbortSignal));
+    assert.deepEqual(h.counts.hooks, []);
+    assert.deepEqual([h.counts.signature, h.counts.broadcast, h.counts.posts], [0, 0, 0]);
+    assert.equal(h.counts.disconnect, 1);
+  }
+});
+
+test('miner preflight never retries a refused destination, nontransient response or malformed challenge', async () => {
+  for (const [result, expected] of [
+    ...['MINER_DNS_REFUSED', 'MINER_REDIRECT_REFUSED', 'MINER_RESPONSE_REFUSED', 'MINER_RESPONSE_TOO_LARGE', 'MINER_REQUEST_ABORTED']
+      .map(code => [new Error(code), code]),
+    [new Response('', { status: 503, headers: { 'x-flop-session-challenge': 'fixture-challenge' } }), 'WALLET_MINER_NOT_READY'],
+    [new Response('', { status: 401 }), 'WALLET_MINER_NOT_READY'],
+    [new Response('', { status: 401, headers: { 'x-flop-session-challenge': ' ' } }), 'WALLET_MINER_NOT_READY'],
+    [new Response('', { status: 401, headers: { 'x-flop-session-challenge': 'x'.repeat(4097) } }), 'WALLET_MINER_NOT_READY'],
+  ]) {
+    const h = harness({ endpointResults: [result] });
+    await assert.rejects(h.adapter.prepare(draft, h.hooks), error => {
+      assert.equal(error.code ?? error.message, expected); return true;
+    });
+    assert.equal(h.counts.reads, 1); assert.equal(h.counts.prepares, 0); assert.deepEqual(h.counts.saved, []);
+    assert.deepEqual(h.counts.hooks, []);
+    assert.deepEqual([h.counts.signature, h.counts.broadcast, h.counts.posts], [0, 0, 0]);
+    assert.equal(h.counts.disconnect, 1);
   }
 });
 

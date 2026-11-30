@@ -923,6 +923,37 @@ test('wallet account-read errors retain their cause instead of appearing as exte
   }
 });
 
+test('miner probe failures explain the pre-escrow outcome without exposing diagnostics or starting a payment', async () => {
+  const address = '5'.repeat(48);
+  for (const [code, expected] of [['WALLET_MINER_PROBE_TIMEOUT', /timed out|deadline|time limit/i],
+    ['WALLET_MINER_PROBE_UNAVAILABLE', /connection|connect|unavailable|reach/i]]) {
+    const h = await harness({ credentialConfigured: false, injectedWeb3: {
+      talisman: { enable: async () => ({ accounts: { get: async () => [{ address }] },
+        signer: { signPayload: async () => assert.fail('Probe failures never sign') } }) },
+    }, walletRequest: async (action, body) => {
+      if (action === 'walletConnect') return { connected: true, account: { address, source: body.source } };
+      assert.equal(action, 'walletPrepare');
+      return new Response(JSON.stringify({ code, message: 'PRIVATE_PROBE_TOKEN /private/network/path' }), { status: 409 });
+    } });
+    try {
+      await h.click('funding-wallet'); await h.click('wallet-connect');
+      h.elements.get('wallet-miner').value = '6'.repeat(48); h.elements.get('wallet-endpoint').value = 'https://miner.example';
+      h.elements.get('wallet-model').value = model; h.elements.get('wallet-fee').value = '0.01';
+      await h.submit('task-form');
+      const banner = h.elements.get('agent-message'); const explanation = h.elements.get('run-explanation').textContent;
+      assert.equal(banner.dataset.errorCode, code); assert.match(banner.textContent, expected);
+      assert.match(banner.textContent, /no escrow|before.*escrow/i);
+      assert.match(banner.textContent, /no.*sign|sign.*not/i);
+      assert.equal(explanation, banner.textContent);
+      assert.doesNotMatch(explanation, /PRIVATE_PROBE_TOKEN|private\/network\/path/);
+      assert.equal(h.elements.get('result-title').textContent, 'Review needs attention.');
+      assert.equal(h.elements.get('approval-actions').hidden, true);
+      assert.equal(h.calls.filter(call => call.path.endsWith('/walletPrepare')).length, 1);
+      assert.equal(h.calls.filter(call => /walletRun|walletSign/.test(call.path)).length, 0);
+    } finally { h.app.dispose(); }
+  }
+});
+
 test('background wallet progress leaves a new review and the selected run in view', async () => {
   const realSet = globalThis.setTimeout; const realClear = globalThis.clearTimeout; const frames = new Map(); let timerId = 0;
   globalThis.setTimeout = (fn, ms, ...args) => { if (ms !== 1000) return realSet(fn, ms, ...args); const id = { fixture: ++timerId }; frames.set(id, fn); return id; };

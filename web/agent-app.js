@@ -112,6 +112,8 @@ const ERROR_COPY = Object.freeze({
   WALLET_MINER_OPEN_FAILED: 'The session-opening response could not be verified. The payment outcome remains unresolved; no automatic retry was made.',
   WALLET_MINER_ACK_TIMEOUT: 'The miner did not acknowledge the session before its deadline. No inference request was sent. Check the original payment record; no automatic refund was sent.',
   WALLET_MINER_NOT_READY: 'The public miner endpoint is unreachable or did not provide its session authentication challenge. No escrow was opened.',
+  WALLET_MINER_PROBE_TIMEOUT: 'The miner connection check timed out after two read-only attempts. No escrow, wallet signature or inference request was started. Check the endpoint or try Review run again later.',
+  WALLET_MINER_PROBE_UNAVAILABLE: 'The miner connection check failed before a session could be prepared. No escrow, wallet signature or inference request was started. Check the public endpoint and your connection.',
   WALLET_MINER_CAPACITY_UNAVAILABLE: 'This miner has no available calibrated capacity for the requested session. Nothing was sent.',
   WALLET_ESCROW_TOO_LOW: 'The chosen escrow is below the miner’s current force-open minimum. Review capacity and budget; the amount will not be increased automatically.',
   WALLET_FEE_ALLOWANCE_EXCEEDED: 'The estimated chain fee exceeds your allowance. No new transaction was sent.',

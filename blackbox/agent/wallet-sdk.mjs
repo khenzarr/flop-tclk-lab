@@ -194,14 +194,29 @@ export class WalletSdkAdapter {
       if (agentAddress === miner) throw fail('WALLET_COMMON_CONTROL_MINER_REFUSED');
       // DNS, TLS and the worker's authentication surface must respond before any escrow preview.
       // A challenge proves reachability/authentication only; it does not prove serving readiness.
-      try {
-        const readFetch = this.minerFetch(draft.endpoint, { allowPost: false });
-        const response = await bounded(readFetch(`${draft.endpoint}/session/info`, { method: 'GET', signal: AbortSignal.timeout(10000) }), 12000);
-        const advertisedChallenge = response.headers.get('x-flop-session-challenge');
-        await response.body?.cancel();
-        if (![200, 401, 403].includes(response.status) || typeof advertisedChallenge !== 'string'
-          || !advertisedChallenge.trim() || advertisedChallenge.length > 4096 || /[\x00-\x1f\x7f]/.test(advertisedChallenge)) throw fail('WALLET_MINER_NOT_READY');
-      } catch { throw fail('WALLET_MINER_NOT_READY'); }
+      const readFetch = this.minerFetch(draft.endpoint, { allowPost: false, timeoutMs: 30000 });
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const response = await readFetch(`${draft.endpoint}/session/info`, {
+            method: 'GET', signal: AbortSignal.any([abort.signal, AbortSignal.timeout(30000)]),
+          });
+          const advertisedChallenge = response.headers.get('x-flop-session-challenge');
+          await response.body?.cancel();
+          if (![200, 401, 403].includes(response.status) || typeof advertisedChallenge !== 'string'
+            || !advertisedChallenge.trim() || advertisedChallenge.length > 4096 || /[\x00-\x1f\x7f]/.test(advertisedChallenge)) throw fail('WALLET_MINER_NOT_READY');
+          break;
+        } catch (error) {
+          const code = error?.code ?? error?.message;
+          if (['MINER_REQUEST_TIMEOUT', 'MINER_NETWORK_UNAVAILABLE'].includes(code)) {
+            // Only this unfunded GET may reconnect once. No session or payment exists yet.
+            if (attempt === 0 && !abort.signal.aborted) continue;
+            throw fail(code === 'MINER_REQUEST_TIMEOUT' ? 'WALLET_MINER_PROBE_TIMEOUT' : 'WALLET_MINER_PROBE_UNAVAILABLE');
+          }
+          if (['MINER_DNS_REFUSED', 'MINER_REDIRECT_REFUSED', 'MINER_REQUEST_ABORTED',
+            'MINER_RESPONSE_TOO_LARGE', 'MINER_RESPONSE_REFUSED', 'WALLET_MINER_NOT_READY'].includes(code)) throw error;
+          throw fail('WALLET_MINER_PROBE_UNAVAILABLE');
+        }
+      }
       // Match the SDK's session HTTP deadline. A shorter inner timeout would
       // abort a valid slow inference before the official transport can finish.
       rawFetch = this.minerFetch(draft.endpoint, { allowPost: true, timeoutMs: 60000 });

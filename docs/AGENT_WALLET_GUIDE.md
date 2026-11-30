@@ -104,6 +104,7 @@ For an unresolved wallet record, **Check status** can show the observed channel 
 | Local Agent could not finish reading the shared account | Account enumeration succeeded. Check the launcher/local connection and retry the account read; a wallet reinstall is not implied. |
 | No account appears | Share a native SS58 Testnet account with the app in the extension. An EVM-only account is insufficient. |
 | Miner unavailable or not ready | Confirm its public root endpoint, model and active calibration with the operator. No escrow is opened during this check. |
+| Miner connection check timed out | Preparation allows up to two read-only connection attempts of 30 seconds each for transient timeouts or connection failures. No escrow or inference is started. Invalid challenges, refused DNS and redirects are not retried. |
 | Miner acknowledgement deadline elapsed | The miner did not accept the force-open before its deadline, so no inference request was sent. Open the original record and use **Check status**; the Runner does not send an automatic refund. |
 | Escrow below minimum | Review the displayed minimum and choose an amount explicitly within your budget. |
 | Balance or fee allowance insufficient | Check test funds, reserve and fee estimate. BLACKBOX will not top up or increase the amount for you. |
