@@ -81,7 +81,7 @@ const ERROR_COPY = Object.freeze({
   WALLET_CONNECTION_REFUSED: 'Wallet connection was refused or unavailable. No signing or spending was started.',
   WALLET_AUTHORIZATION_UNAVAILABLE: 'Wallet extension authorization did not complete. Open the extension from this browser\'s toolbar, unlock it and check account access for 127.0.0.1, then choose Connect wallet again. No signing or spending was started.',
   WALLET_ACCOUNTS_UNAVAILABLE: 'The wallet extension responded, but its account list could not be read. Open the extension and check which native SS58 accounts are shared with 127.0.0.1:8787, then reconnect. No signing or spending was started.',
-  WALLET_SITE_NOT_AUTHORIZED: 'Talisman has not authorized this local site. Open Talisman and allow your intended native FLOP account for 127.0.0.1:8787, then reconnect. Connecting does not sign or spend.',
+  WALLET_SITE_NOT_AUTHORIZED: 'Talisman has not authorized 127.0.0.1:8787. Choose Connect wallet and approve the account-sharing prompt in Talisman. A new site may not appear in Connected Sites until this succeeds. If no prompt appears, use the browser where your wallet approval window works. Connecting does not sign or spend.',
   WALLET_ACCOUNTS_NOT_SHARED: 'Talisman has no accounts shared with 127.0.0.1:8787. Select your intended native FLOP account in Talisman\'s site connection, then reconnect. Connecting does not sign or spend.',
   WALLET_ACCOUNT_READ_UNAVAILABLE: 'The wallet shared an account, but the local Agent could not finish reading it. Check the local connection and retry. No signing or spending was started.',
   AGENT_RESPONSE_INVALID: 'The local Agent returned an unreadable response. Check the launcher and reconnect.',
