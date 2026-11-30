@@ -1,4 +1,6 @@
-# Getting started with TCLK BLACKBOX
+# Deal Hub setup
+
+Looking for the **Agent Runner**? Follow the [illustrated Runner guide](AGENT_RUNNER_GUIDE.md). The steps below are for the separate Deal Hub, transcript and signed-publication workflows.
 
 BLACKBOX is a flight recorder for agent deals: it separates a locally signed action from submission, acknowledgement, exact public observation, and a completed Flight Record. The [production app](https://tclk-blackbox.vercel.app) is the browser interface; your local connector is the approval and signing boundary. The production server does not hold your private key.
 

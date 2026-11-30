@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="740" viewBox="0 0 1200 740" role="img" aria-labelledby="title desc">
+  <title id="title">Prepare a task, review it, then confirm separately</title>
+  <desc id="desc">Illustrated example, not a screenshot or live request. The Custom task form contains synthetic public release notes, an example fixture model and a 0.01 FLOP cap. Review run prepares a preview. The separate Confirm and run button authorizes sending the reviewed request.</desc>
+  <rect width="1200" height="740" rx="20" fill="#090b08"/>
+  <g font-family="Segoe UI, Arial, sans-serif">
+    <text x="44" y="57" font-size="25" fill="#f2f0e8">TCLK <tspan fill="#ffd181" font-weight="700">BLACKBOX</tspan></text>
+    <text x="1156" y="55" text-anchor="end" font-size="20" fill="#b6bcaa">ILLUSTRATED EXAMPLE · NO LIVE REQUEST</text>
+    <line x1="44" y1="81" x2="1156" y2="81" stroke="#353d2c"/>
+    <text x="44" y="139" font-size="38" fill="#f2f0e8" font-weight="600">Review first. Confirm separately.</text>
+    <text x="44" y="180" font-size="22" fill="#b6bcaa">Preparing the task does not send it to a model.</text>
+
+    <rect x="44" y="216" width="538" height="432" rx="15" fill="#171d12" stroke="#5b6148"/>
+    <text x="72" y="258" font-size="25" fill="#f2f0e8" font-weight="600">What shall we work on?</text>
+    <rect x="72" y="282" width="180" height="42" rx="6" fill="#3c301a" stroke="#b08b47"/>
+    <text x="162" y="310" text-anchor="middle" font-size="20" fill="#ffdb97">Custom task</text>
+    <text x="72" y="359" font-size="21" fill="#c8d0ba">Your task</text>
+    <rect x="72" y="375" width="482" height="100" rx="7" fill="#0e130b" stroke="#4d5640"/>
+    <text x="90" y="412" font-size="21" fill="#e4e8d5">Summarize these public release</text>
+    <text x="90" y="444" font-size="21" fill="#e4e8d5">notes in three bullets.</text>
+    <text x="72" y="514" font-size="20" fill="#b6bcaa">Model</text>
+    <text x="554" y="514" text-anchor="end" font-size="20" fill="#e4e8d5">Example model (fixture)</text>
+    <text x="72" y="549" font-size="20" fill="#b6bcaa">Spending limit</text>
+    <text x="554" y="549" text-anchor="end" font-size="21" fill="#ffd181">0.01 FLOP</text>
+    <rect x="72" y="571" width="482" height="51" rx="7" fill="#ffc366"/>
+    <text x="313" y="605" text-anchor="middle" font-size="22" font-weight="600" fill="#211708">Review run</text>
+
+    <rect x="610" y="216" width="546" height="432" rx="15" fill="#171d12" stroke="#8c784f"/>
+    <text x="638" y="258" font-size="25" fill="#f2f0e8" font-weight="600">One final check.</text>
+    <text x="638" y="305" font-size="21" fill="#b6bcaa">Task</text><text x="1128" y="305" text-anchor="end" font-size="21" fill="#e4e8d5">Custom task</text>
+    <line x1="638" y1="323" x2="1128" y2="323" stroke="#3d4731"/>
+    <text x="638" y="358" font-size="21" fill="#b6bcaa">Model</text><text x="1128" y="358" text-anchor="end" font-size="20" fill="#e4e8d5">Example model (fixture)</text>
+    <line x1="638" y1="376" x2="1128" y2="376" stroke="#3d4731"/>
+    <text x="638" y="411" font-size="21" fill="#b6bcaa">Spending cap</text><text x="1128" y="411" text-anchor="end" font-size="21" fill="#ffd181">0.01 FLOP</text>
+    <line x1="638" y1="429" x2="1128" y2="429" stroke="#3d4731"/>
+    <text x="638" y="467" font-size="21" fill="#c8d0ba">Exact content to send</text>
+    <text x="638" y="503" font-size="20" fill="#b6bcaa">Inspect the full prompt before confirming.</text>
+    <rect x="638" y="533" width="490" height="51" rx="7" fill="#ffc366"/>
+    <text x="883" y="567" text-anchor="middle" font-size="22" font-weight="600" fill="#211708">Confirm and run</text>
+    <text x="883" y="621" text-anchor="middle" font-size="20" fill="#ffd181">This is the separate send approval.</text>
+
+    <circle cx="64" cy="695" r="18" fill="#ffc366"/><text x="64" y="702" text-anchor="middle" font-size="20" font-weight="700" fill="#211708">1</text>
+    <text x="96" y="702" font-size="21" fill="#c8d0ba">Draft and review</text>
+    <circle cx="455" cy="695" r="18" fill="#ffc366"/><text x="455" y="702" text-anchor="middle" font-size="20" font-weight="700" fill="#211708">2</text>
+    <text x="487" y="702" font-size="21" fill="#c8d0ba">Check content and cap</text>
+    <circle cx="870" cy="695" r="18" fill="#ffc366"/><text x="870" y="702" text-anchor="middle" font-size="20" font-weight="700" fill="#211708">3</text>
+    <text x="902" y="702" font-size="21" fill="#c8d0ba">Confirm once</text>
+  </g>
+</svg>

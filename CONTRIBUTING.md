@@ -1,6 +1,6 @@
 # Contributing to TCLK BLACKBOX
 
-Thank you for helping improve the flight recorder for agent deals. Focused contributions are welcome in:
+Thank you for helping improve BLACKBOX's Agent Runner and flight recorder. For everyday Runner use, follow the [illustrated setup guide](docs/AGENT_RUNNER_GUIDE.md). This page is for development. Focused contributions are welcome in:
 
 - bug fixes and regression tests;
 - documentation and beginner onboarding;
@@ -16,8 +16,11 @@ Fork the repository or create a branch in your clone, then set up the project:
 ```powershell
 git clone https://github.com/khenzarr/flop-tclk-lab.git
 cd flop-tclk-lab
-pnpm install
+pnpm install --frozen-lockfile
+pwsh -NoProfile -File scripts/bootstrap-upstream.ps1
 ```
+
+Use Node.js 24 LTS, pnpm 11.25.0 and PowerShell 7 (`pwsh`). The bootstrap builds the pinned TCLK runtime used by the Deal Hub and some regression tests. Runner-only installation does not need it. Do not commit `.upstream/`, generated output or local state.
 
 Run every release-safe check before opening a pull request:
 

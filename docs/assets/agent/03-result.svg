@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="680" viewBox="0 0 1200 680" role="img" aria-labelledby="title desc">
+  <title id="title">Read the response and payment evidence separately</title>
+  <desc id="desc">Illustrated example, not a screenshot or live request. A synthetic Model response is shown separately from an Unverified gateway receipt and Unverified reward credit. My runs opens existing local records. If an outcome is unknown, use Check status for the existing request instead of sending a replacement.</desc>
+  <rect width="1200" height="680" rx="20" fill="#090b08"/>
+  <g font-family="Segoe UI, Arial, sans-serif">
+    <text x="44" y="57" font-size="25" fill="#f2f0e8">TCLK <tspan fill="#ffd181" font-weight="700">BLACKBOX</tspan></text>
+    <text x="1156" y="55" text-anchor="end" font-size="20" fill="#b6bcaa">ILLUSTRATED EXAMPLE · NO LIVE REQUEST</text>
+    <line x1="44" y1="81" x2="1156" y2="81" stroke="#353d2c"/>
+    <text x="44" y="139" font-size="38" fill="#f2f0e8" font-weight="600">Keep the answer. Read the evidence.</text>
+    <text x="44" y="180" font-size="22" fill="#b6bcaa">A model response does not prove payment or reward credit.</text>
+
+    <rect x="44" y="216" width="690" height="391" rx="15" fill="#171d12" stroke="#5b6148"/>
+    <text x="72" y="262" font-size="25" fill="#f2f0e8" font-weight="600">Model response</text>
+    <rect x="72" y="284" width="634" height="84" rx="8" fill="#0e130b" stroke="#4d5640"/>
+    <text x="94" y="334" font-size="23" fill="#e4e8d5">Example response only</text>
+    <text x="72" y="414" font-size="23" fill="#f2f0e8" font-weight="600">Run record</text>
+    <line x1="72" y1="434" x2="706" y2="434" stroke="#3d4731"/>
+    <text x="72" y="470" font-size="21" fill="#b6bcaa">Gateway receipt</text><text x="706" y="470" text-anchor="end" font-size="22" fill="#ffd181">Unverified</text>
+    <line x1="72" y1="490" x2="706" y2="490" stroke="#3d4731"/>
+    <text x="72" y="526" font-size="21" fill="#b6bcaa">Reward credit</text><text x="706" y="526" text-anchor="end" font-size="22" fill="#ffd181">Unverified</text>
+    <text x="72" y="574" font-size="20" fill="#b6bcaa">This example makes no live settlement claim.</text>
+
+    <circle cx="790" cy="258" r="20" fill="#ffc366"/><text x="790" y="265" text-anchor="middle" font-size="21" font-weight="700" fill="#211708">1</text>
+    <text x="828" y="253" font-size="23" fill="#f2f0e8" font-weight="600">Open My runs</text>
+    <text x="828" y="289" font-size="20" fill="#b6bcaa">Select an existing local</text>
+    <text x="828" y="318" font-size="20" fill="#b6bcaa">record to inspect it.</text>
+    <circle cx="790" cy="382" r="20" fill="#ffc366"/><text x="790" y="389" text-anchor="middle" font-size="21" font-weight="700" fill="#211708">2</text>
+    <text x="828" y="377" font-size="23" fill="#f2f0e8" font-weight="600">Outcome unknown?</text>
+    <text x="828" y="413" font-size="20" fill="#b6bcaa">Use Check status on the</text>
+    <text x="828" y="442" font-size="20" fill="#b6bcaa">same request. Do not resend.</text>
+    <rect x="828" y="467" width="268" height="50" rx="7" fill="#2b3421" stroke="#707958"/>
+    <text x="962" y="500" text-anchor="middle" font-size="22" fill="#e4e8d5">Check status</text>
+    <text x="828" y="554" font-size="20" fill="#ffd181">Shown when status needs</text>
+    <text x="828" y="583" font-size="20" fill="#ffd181">to be reconciled.</text>
+    <text x="44" y="647" font-size="20" fill="#a8b297">Task input, output and run history stay local. Review them before sharing.</text>
+  </g>
+</svg>

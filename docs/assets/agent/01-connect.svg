@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="660" viewBox="0 0 1200 660" role="img" aria-labelledby="title desc">
+  <title id="title">Connect your existing Testnet gateway access</title>
+  <desc id="desc">Illustrated example, not a screenshot or live request. Enter an existing gateway key in Connect FLOP access, select Connect, and keep private keys out of this field. No real credential is shown.</desc>
+  <rect width="1200" height="660" rx="20" fill="#090b08"/>
+  <g font-family="Segoe UI, Arial, sans-serif">
+    <text x="44" y="57" font-size="25" fill="#f2f0e8">TCLK <tspan fill="#ffd181" font-weight="700">BLACKBOX</tspan></text>
+    <text x="1156" y="55" text-anchor="end" font-size="20" fill="#b6bcaa">ILLUSTRATED EXAMPLE · NO LIVE REQUEST</text>
+    <line x1="44" y1="81" x2="1156" y2="81" stroke="#353d2c"/>
+    <text x="44" y="139" font-size="38" fill="#f2f0e8" font-weight="600">Connect access once per launch.</text>
+    <text x="44" y="180" font-size="22" fill="#b6bcaa">Use your gateway key. Keep your DID and wallet secrets out of this field.</text>
+
+    <rect x="44" y="220" width="706" height="354" rx="15" fill="#171d12" stroke="#5b6148"/>
+    <text x="72" y="267" font-size="25" fill="#f2f0e8" font-weight="600">Connect FLOP access</text>
+    <text x="72" y="313" font-size="21" fill="#c8d0ba">Testnet gateway API key</text>
+    <rect x="72" y="334" width="474" height="62" rx="8" fill="#0e130b" stroke="#b18e4c" stroke-width="2"/>
+    <text x="92" y="374" font-size="22" fill="#a8b297">[your gateway key]</text>
+    <rect x="563" y="334" width="159" height="62" rx="8" fill="#ffc366"/>
+    <text x="642" y="374" text-anchor="middle" font-size="22" font-weight="600" fill="#211708">Connect</text>
+    <text x="72" y="443" font-size="21" fill="#c8d0ba">The key stays in local server memory.</text>
+    <text x="72" y="477" font-size="21" fill="#a8b297">Re-enter it after restarting the Runner.</text>
+    <line x1="72" y1="503" x2="722" y2="503" stroke="#3d4731"/>
+    <text x="72" y="541" font-size="20" fill="#ffd181">Never enter a seed phrase, private key or miner token.</text>
+
+    <circle cx="808" cy="270" r="20" fill="#ffc366"/><text x="808" y="277" text-anchor="middle" font-size="21" font-weight="700" fill="#211708">1</text>
+    <text x="846" y="265" font-size="23" fill="#f2f0e8" font-weight="600">Use existing access</text>
+    <text x="846" y="301" font-size="20" fill="#b6bcaa">The Runner does not</text>
+    <text x="846" y="330" font-size="20" fill="#b6bcaa">issue API keys.</text>
+    <circle cx="808" cy="390" r="20" fill="#ffc366"/><text x="808" y="397" text-anchor="middle" font-size="21" font-weight="700" fill="#211708">2</text>
+    <text x="846" y="385" font-size="23" fill="#f2f0e8" font-weight="600">Choose Connect</text>
+    <text x="846" y="421" font-size="20" fill="#b6bcaa">Adding a key does not</text>
+    <text x="846" y="450" font-size="20" fill="#b6bcaa">start a paid request.</text>
+    <circle cx="808" cy="510" r="20" fill="#ffc366"/><text x="808" y="517" text-anchor="middle" font-size="21" font-weight="700" fill="#211708">3</text>
+    <text x="846" y="505" font-size="23" fill="#f2f0e8" font-weight="600">Check readiness</text>
+    <text x="846" y="541" font-size="20" fill="#b6bcaa">A ready gateway and</text>
+    <text x="846" y="570" font-size="20" fill="#b6bcaa">valid access are required.</text>
+    <text x="44" y="622" font-size="20" fill="#a8b297">Faucet funds do not issue a gateway key. See the access help linked in the guide.</text>
+  </g>
+</svg>
