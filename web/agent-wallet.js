@@ -6,6 +6,7 @@ const TERMINAL = new Set(['COMPLETE', 'REFUNDED', 'UNKNOWN', 'REJECTED', 'CANCEL
 const PROVIDERS = new Set(['polkadot-js', 'talisman', 'subwallet-js']);
 const CONNECTION_CODES = new Set(['WALLET_DISCONNECTED', 'WALLET_PROVIDER_UNSUPPORTED', 'WALLET_ACCOUNT_REQUIRED',
   'WALLET_AUTHORIZATION_UNAVAILABLE', 'WALLET_ACCOUNTS_UNAVAILABLE', 'WALLET_ACCOUNT_READ_UNAVAILABLE',
+  'WALLET_SITE_NOT_AUTHORIZED', 'WALLET_ACCOUNTS_NOT_SHARED',
   'PAIRING_EXPIRED', 'AGENT_SESSION_REQUIRED', 'AGENT_RESPONSE_INVALID',
   'WALLET_ACCOUNT_INVALID', 'WALLET_NETWORK_UNAVAILABLE', 'WALLET_RUNTIME_UNSUPPORTED', 'WALLET_NETWORK_REFUSED',
   'NETWORK_IDENTITY_UNVERIFIED', 'WALLET_READ_TIMEOUT', 'WALLET_FINALITY_STALE', 'LOCAL_STATE_BUSY',
@@ -27,8 +28,12 @@ export function createWalletController({ document, injectedWeb3 = {}, request, o
   let signatureLane = Promise.resolve();
   const watches = new Map();
   const attempts = new Set(); const signatureRequests = new Map(); const signedRuns = new Map();
-  const providers = () => Object.keys(injectedWeb3).filter(id => PROVIDERS.has(id)
-    && typeof injectedWeb3[id]?.enable === 'function').map(id => ({ id, name: id }));
+  const currentRegistry = () => {
+    const value = typeof injectedWeb3 === 'function' ? injectedWeb3() : injectedWeb3;
+    return value && typeof value === 'object' ? value : {};
+  };
+  const providers = (registry = currentRegistry()) => Object.keys(registry).filter(id => PROVIDERS.has(id)
+    && typeof registry[id]?.enable === 'function').map(id => ({ id, name: id }));
   const notify = (type, value) => onChange({ type, value: clone(value) });
   const error = code => { const value = fail(code); onError(value); return value; };
   const stopPolling = id => {
@@ -48,7 +53,13 @@ export function createWalletController({ document, injectedWeb3 = {}, request, o
     active = visibleRun(clone(value)); notify('run', active); return clone(active);
   };
   const listAccounts = async enabled => {
-    const rows = await enabled.accounts.get();
+    let rows;
+    try { rows = await enabled.accounts.get(); }
+    catch (cause) {
+      if (typeof cause?.message === 'string' && /^Site .+ has not been authorised for Talisman yet$/.test(cause.message)) throw fail('WALLET_SITE_NOT_AUTHORIZED');
+      if (typeof cause?.message === 'string' && /^No Talisman wallet accounts are authorised to connect to .+$/.test(cause.message)) throw fail('WALLET_ACCOUNTS_NOT_SHARED');
+      throw cause;
+    }
     if (!Array.isArray(rows)) throw fail('WALLET_ACCOUNTS_UNAVAILABLE');
     const result = [];
     for (const row of rows.slice(0, 100)) {
@@ -78,13 +89,14 @@ export function createWalletController({ document, injectedWeb3 = {}, request, o
   }
   async function connect(selectedSource) {
     if (disposed || connectBusy || selecting || signing) throw error('WALLET_BUSY');
-    const choices = providers();
+    const registry = currentRegistry(); const choices = providers(registry);
     const selected = selectedSource ?? document?.getElementById?.('wallet-provider')?.value ?? (choices.length === 1 ? choices[0].id : null);
     if (!selected || !choices.some(item => item.id === selected)) throw error(choices.length ? 'WALLET_PROVIDER_REQUIRED' : 'WALLET_EXTENSION_REQUIRED');
+    const selectedProvider = registry[selected];
     connectBusy = true; const currentEpoch = ++epoch; stopPolling();
     let failureCode = 'WALLET_AUTHORIZATION_UNAVAILABLE';
     try {
-      const enabled = await injectedWeb3[selected].enable('TCLK BLACKBOX — FLOP Testnet');
+      const enabled = await selectedProvider.enable('TCLK BLACKBOX — FLOP Testnet');
       if (disposed || epoch !== currentEpoch) throw fail('WALLET_DISCONNECTED');
       if (typeof enabled?.accounts?.get !== 'function' || typeof enabled?.signer?.signPayload !== 'function') throw fail('WALLET_PROVIDER_UNSUPPORTED');
       provider = enabled; source = selected; address = null; extensionAddress = null; account = null;

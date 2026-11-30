@@ -80,7 +80,9 @@ const ERROR_COPY = Object.freeze({
   WALLET_ACCOUNT_REQUIRED: 'Choose a dedicated FLOP Testnet account from your wallet.',
   WALLET_CONNECTION_REFUSED: 'Wallet connection was refused or unavailable. No signing or spending was started.',
   WALLET_AUTHORIZATION_UNAVAILABLE: 'Wallet extension authorization did not complete. Open the extension from this browser\'s toolbar, unlock it and check account access for 127.0.0.1, then choose Connect wallet again. No signing or spending was started.',
-  WALLET_ACCOUNTS_UNAVAILABLE: 'The wallet extension was authorized, but its account list could not be read. Open the extension and check which native SS58 accounts are shared with 127.0.0.1, then reconnect. No signing or spending was started.',
+  WALLET_ACCOUNTS_UNAVAILABLE: 'The wallet extension responded, but its account list could not be read. Open the extension and check which native SS58 accounts are shared with 127.0.0.1:8787, then reconnect. No signing or spending was started.',
+  WALLET_SITE_NOT_AUTHORIZED: 'Talisman has not authorized this local site. Open Talisman and allow your intended native FLOP account for 127.0.0.1:8787, then reconnect. Connecting does not sign or spend.',
+  WALLET_ACCOUNTS_NOT_SHARED: 'Talisman has no accounts shared with 127.0.0.1:8787. Select your intended native FLOP account in Talisman\'s site connection, then reconnect. Connecting does not sign or spend.',
   WALLET_ACCOUNT_READ_UNAVAILABLE: 'The wallet shared an account, but the local Agent could not finish reading it. Check the local connection and retry. No signing or spending was started.',
   AGENT_RESPONSE_INVALID: 'The local Agent returned an unreadable response. Check the launcher and reconnect.',
   WALLET_NOT_CONNECTED: 'Connect your FLOP Testnet account first.',
@@ -204,6 +206,7 @@ export function createAgentApp({ document, location, history, sessionStorage, fe
         if (value.account?.address && banner.dataset.errorScope === 'wallet-connection'
           && ['WALLET_BUSY', 'WALLET_CONNECTION_REFUSED', 'WALLET_PROVIDER_REQUIRED', 'WALLET_EXTENSION_REQUIRED', 'WALLET_ACCOUNT_REQUIRED',
             'WALLET_AUTHORIZATION_UNAVAILABLE', 'WALLET_ACCOUNTS_UNAVAILABLE', 'WALLET_ACCOUNT_READ_UNAVAILABLE',
+            'WALLET_SITE_NOT_AUTHORIZED', 'WALLET_ACCOUNTS_NOT_SHARED',
             'WALLET_NETWORK_UNAVAILABLE', 'WALLET_READ_TIMEOUT', 'WALLET_NETWORK_REFUSED', 'WALLET_RUNTIME_UNSUPPORTED', 'WALLET_ACCOUNT_INVALID'].includes(banner.dataset.errorCode)) banner.hidden = true;
         renderWallet();
       }
@@ -434,7 +437,7 @@ export function createAgentApp({ document, location, history, sessionStorage, fe
   async function refresh() {
     const value = await request('status'); state.remote = value;
     state.runs = Array.isArray(value.runs) ? value.runs : [];
-    renderModels(Array.isArray(value.models) ? value.models : []); renderConnection(); renderHistory();
+    renderModels(Array.isArray(value.models) ? value.models : []); renderWallet(); renderHistory();
     return value;
   }
   function currentDraft() {
@@ -589,6 +592,6 @@ if (typeof document !== 'undefined') {
     if (copy) copy.textContent = 'Reload this local page or reopen Agent.cmd. If the problem continues, use the setup guide.';
     for (const id of ['prepare-task', 'configure-key', 'confirm-run']) { const button = document.getElementById(id); if (button) button.disabled = true; }
   };
-  try { createAgentApp({ document, location, history, sessionStorage, fetch, crypto, injectedWeb3: globalThis.injectedWeb3 ?? {} }).start().catch(startupFailure); }
+  try { createAgentApp({ document, location, history, sessionStorage, fetch, crypto, injectedWeb3: () => globalThis.injectedWeb3 ?? {} }).start().catch(startupFailure); }
   catch { startupFailure(); }
 }

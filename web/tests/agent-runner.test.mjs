@@ -454,6 +454,38 @@ test('wallet connection shows pending state and ignores duplicate connect or sel
   assert.equal(h.calls.filter(item => /walletPrepare|walletRun|walletSign/.test(item.path)).length, 0); h.app.dispose();
 });
 
+test('Refresh discovers a delayed or replaced extension registry without connecting or signing automatically', async () => {
+  const address = '5'.repeat(48); let registry; let firstEnables = 0; let latestEnables = 0;
+  const enabled = () => ({ accounts: { get: async () => [{ address }] },
+    signer: { signPayload: async () => assert.fail('Refresh and connection never sign') } });
+  const h = await harness({ credentialConfigured: false, injectedWeb3: () => registry,
+    walletRequest: async (action, body) => {
+      assert.equal(action, 'walletConnect');
+      return { connected: true, account: { address: body.address, source: body.source } };
+    } });
+  try {
+    await h.click('funding-wallet');
+    assert.match(h.elements.get('wallet-extension-note').textContent, /Install Polkadot.js/);
+    assert.equal(h.elements.get('wallet-provider').children[0].textContent, 'No supported extension detected');
+    registry = { talisman: { enable: async () => { firstEnables++; return enabled(); } } };
+    await h.click('refresh-status');
+    assert.equal(h.elements.get('wallet-provider').value, 'talisman');
+    assert.match(h.elements.get('wallet-extension-note').textContent, /wallet will ask which accounts/);
+    assert.equal(firstEnables, 0); assert.equal(h.calls.filter(call => call.path.includes('/wallet')).length, 0);
+    registry = { 'polkadot-js': { enable: async () => { latestEnables++; return enabled(); } } };
+    await h.click('refresh-status');
+    assert.equal(h.elements.get('wallet-provider').value, 'polkadot-js');
+    assert.equal(firstEnables, 0); assert.equal(latestEnables, 0);
+    assert.equal(h.calls.filter(call => call.path.includes('/wallet')).length, 0);
+    await h.click('wallet-connect');
+    assert.equal(firstEnables, 0); assert.equal(latestEnables, 1);
+    assert.equal(h.elements.get('wallet-connect').textContent, 'Connected');
+    assert.equal(h.elements.get('wallet-account').value, address);
+    assert.equal(h.calls.filter(call => call.path.endsWith('/walletConnect')).length, 1);
+    assert.equal(h.calls.filter(call => /walletPrepare|walletRun|walletSign/.test(call.path)).length, 0);
+  } finally { h.app.dispose(); }
+});
+
 test('failed wallet connection permits one explicit retry and clears only its stale error after account success', async () => {
   const address = '5'.repeat(48); let connects = 0;
   const h = await harness({ injectedWeb3: {

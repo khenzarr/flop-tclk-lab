@@ -56,6 +56,64 @@ test('wallet connect reads only public accounts and never starts a run or signat
   h.controller.dispose();
 });
 
+test('late or replaced wallet registries are discovered without changing a provider during explicit connection', async () => {
+  let registry; let release; let originalEnables = 0; let replacementEnables = 0;
+  let originalReads = 0; let replacementReads = 0;
+  const calls = [];
+  const originalProvider = { enable: async function () {
+    assert.equal(this, originalProvider); originalEnables++;
+    return new Promise(resolve => { release = () => resolve({ accounts: { get: async () => {
+      originalReads++; return [{ address }];
+    } }, signer: { signPayload: async () => assert.fail('Discovery never signs') } }); });
+  } };
+  const replacementProvider = { enable: async () => {
+    replacementEnables++;
+    return { accounts: { get: async () => { replacementReads++; return [{ address: otherAddress }]; } },
+      signer: { signPayload: async () => assert.fail('Discovery never signs') } };
+  } };
+  const controller = createWalletController({ injectedWeb3: () => registry,
+    request: async (action, body) => {
+      calls.push({ action, body }); assert.equal(action, 'walletConnect');
+      return { connected: true, account: { address: body.address, source: body.source } };
+    }, setTimer: () => assert.fail('Discovery never starts polling') });
+  try {
+    assert.deepEqual(controller.view().providers, []);
+    await assert.rejects(controller.connect('talisman'), { code: 'WALLET_EXTENSION_REQUIRED' });
+    assert.equal(calls.length, 0);
+    registry = { talisman: originalProvider };
+    assert.deepEqual(controller.view().providers, [{ id: 'talisman', name: 'talisman' }]);
+    assert.equal(originalEnables, 0); assert.equal(calls.length, 0);
+    const connecting = controller.connect('talisman');
+    registry = { talisman: replacementProvider }; release(); await connecting;
+    assert.equal(originalEnables, 1); assert.equal(originalReads, 1);
+    assert.equal(replacementEnables, 0); assert.equal(replacementReads, 0);
+    assert.equal(controller.view().address, address); assert.equal(calls.length, 1);
+    await controller.connect('talisman');
+    assert.equal(replacementEnables, 1); assert.equal(replacementReads, 1);
+    assert.equal(controller.view().address, otherAddress); assert.equal(calls.length, 2);
+    assert.ok(calls.every(call => call.action === 'walletConnect'));
+  } finally { release?.(); controller.dispose(); }
+});
+
+test('Talisman site permission failures stay explicit after enable resolves and do not expose the rejected URL', async () => {
+  for (const [message, code] of [
+    ['Site http://127.0.0.1:8787/private-fixture has not been authorised for Talisman yet', 'WALLET_SITE_NOT_AUTHORIZED'],
+    ['No Talisman wallet accounts are authorised to connect to http://127.0.0.1:8787/private-fixture', 'WALLET_ACCOUNTS_NOT_SHARED'],
+  ]) {
+    const errors = []; let requests = 0;
+    const controller = createWalletController({ injectedWeb3: { talisman: { enable: async () => ({
+      accounts: { get: async () => { throw new Error(message); } },
+      signer: { signPayload: () => assert.fail('Site authorization never signs') },
+    }) } }, request: () => { requests++; assert.fail('No shared account was available'); }, onError: error => errors.push(error) });
+    try {
+      await assert.rejects(controller.connect('talisman'), { code });
+      assert.equal(requests, 0); assert.equal(controller.view().connected, false);
+      assert.equal(errors.at(-1).code, code);
+      assert.doesNotMatch(errors.at(-1).message, /private-fixture|http:/);
+    } finally { controller.dispose(); }
+  }
+});
+
 test('known account-read failures survive wallet connection without exposing private diagnostics', async () => {
   for (const code of ['WALLET_NETWORK_UNAVAILABLE', 'WALLET_READ_TIMEOUT', 'WALLET_RUNTIME_UNSUPPORTED', 'WALLET_BUSY',
     'PAIRING_EXPIRED', 'AGENT_SESSION_REQUIRED', 'AGENT_RESPONSE_INVALID', 'PRIVATE_UNKNOWN_CODE']) {
