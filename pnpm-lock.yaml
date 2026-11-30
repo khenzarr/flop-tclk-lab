@@ -6,4 +6,26 @@ settings:
 
 importers:
 
-  .: {}
+  .:
+    dependencies:
+      '@flop-labs/client':
+        specifier: 0.2.2
+        version: 0.2.2
+
+packages:
+
+  '@flop-labs/client@0.2.2':
+    resolution: {integrity: sha512-2sN0d2Z6hMTwedD+/EmoiuL1ks6gd2pLLhwrVfG0fFWhIT2j04L53EOlkjNGDcogsPvLsN5qTwUEgqmVyaefWQ==}
+    engines: {node: '>=22'}
+
+  '@flop-labs/contracts@0.1.2':
+    resolution: {integrity: sha512-6IwLrrapz2jbuFK6slYAK8lLcyEMawEzaRftoTFhdZdABasg580wCdHug2QLABa1D7xyQkq59qhmnUwML7bnNA==}
+    engines: {node: '>=22.0.0'}
+
+snapshots:
+
+  '@flop-labs/client@0.2.2':
+    dependencies:
+      '@flop-labs/contracts': 0.1.2
+
+  '@flop-labs/contracts@0.1.2': {}

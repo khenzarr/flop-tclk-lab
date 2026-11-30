@@ -1,0 +1,196 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { test } from 'node:test';
+import { createAgentApp } from '../agent-app.js';
+
+const markup = await readFile(new URL('../agent.html', import.meta.url), 'utf8');
+const token = 't'.repeat(43);
+const expiresAt = '2099-01-01T00:00:00.000Z';
+const key = 'fixture-gateway-key-not-a-production-credential';
+const model = 'fixture/model';
+const baseRun = { id: 'agent-fixture-run', status: 'PREPARED', task: 'custom', model, input: 'Explain this change.', prompt: 'Explain this change.', maxCostFlop: '0.01', createdAt: '2026-11-30T10:00:00.000Z', receiptStatus: 'UNVERIFIED' };
+
+function element(tag = 'div') {
+  return { tagName: tag.toUpperCase(), textContent: '', className: '', value: '', children: [], listeners: {}, dataset: {}, hidden: false, disabled: false, open: false,
+    append(...items) { this.children.push(...items); }, replaceChildren(...items) { this.children = items; },
+    addEventListener(name, handler) { this.listeners[name] = handler; }, setAttribute(name, value) { this[name] = value; },
+    focus() {}, scrollIntoView() {} };
+}
+const submitEvent = () => ({ preventDefault() {} });
+
+async function harness({ paired = true, credentialConfigured = true, runResponse, configureResponse, initialRuns = [], spendingFrozen = false, prepareError, statusError, savedSession, hash } = {}) {
+  const elements = new Map(Array.from(markup.matchAll(/id="([^"]+)"/g), ([, id]) => [id, element()]));
+  const presets = ['custom', 'release-summary', 'explain-log'].map(task => { const node = element('button'); node.dataset.task = task; return node; });
+  const document = { getElementById: id => elements.get(id), createElement: tag => element(tag), querySelectorAll: selector => selector === '[data-task]' ? presets : [] };
+  const values = new Map(); const sessionStorage = { getItem: name => values.get(name) ?? null, setItem: (name, value) => values.set(name, value), removeItem: name => values.delete(name) };
+  if (savedSession) values.set('blackbox-agent-session', JSON.stringify(savedSession));
+  const location = { protocol: 'http:', hostname: '127.0.0.1', port: '8787', pathname: '/agent', hash: hash ?? (paired ? `#token=${token}&expiresAt=${encodeURIComponent(expiresAt)}` : '') };
+  const replaced = []; const history = { replaceState(...args) { replaced.push(args); location.hash = ''; } };
+  const calls = []; let credential = credentialConfigured;
+  const request = async (path, options) => {
+    assert.equal(options.method, 'POST'); assert.equal(options.credentials, 'omit'); assert.equal(options.redirect, 'error');
+    assert.equal(options.headers.Authorization, `Bearer ${token}`); assert.ok(path.startsWith('/agent/api/'));
+    const body = JSON.parse(options.body); calls.push({ path, body });
+    let value;
+    if (path.endsWith('/status')) { assert.ok(options.signal instanceof AbortSignal); if (statusError) throw statusError; value = { network: 'FLOP Testnet', phase: 'NOT_VERIFIED', credentialConfigured: credential, gateway: { ready: true }, dailyLimitFlop: '1', spendingFrozen, models: [{ id: model, name: 'Fixture model' }], runs: initialRuns }; }
+    else if (path.endsWith('/configure')) { credential = true; value = configureResponse ?? { credentialConfigured: true }; }
+    else if (path.endsWith('/prepare')) { if (prepareError) return { ok: false, status: 409, json: async () => ({ error: prepareError }) }; value = { ...baseRun, ...body }; }
+    else if (path.endsWith('/run')) { if (runResponse) return runResponse(body); value = { ...baseRun, status: 'OUTPUT_RECEIVED', output: 'A useful fixture result.' }; }
+    else if (path.endsWith('/reconcile')) value = { ...baseRun, status: 'UNKNOWN' };
+    else if (path.endsWith('/stop')) value = { ...baseRun, status: 'UNKNOWN' };
+    else throw new Error('UNEXPECTED_REQUEST');
+    return { ok: true, status: 200, json: async () => value };
+  };
+  elements.get('max-cost').value = '0.01'; elements.get('task-input').value = baseRun.input;
+  const app = createAgentApp({ document, location, history, sessionStorage, fetch: request, crypto: { randomUUID: () => 'fixture-idempotency-key' } });
+  await app.start();
+  return { app, elements, presets, values, calls, replaced, submit: id => elements.get(id).listeners.submit(submitEvent()), click: id => elements.get(id).listeners.click() };
+}
+
+test('local Runner consumes its launch capability and requires authentication without any automatic inference', async () => {
+  const h = await harness();
+  assert.deepEqual(h.replaced, [[null, '', '/agent']]);
+  assert.deepEqual(JSON.parse(h.values.get('blackbox-agent-session')), { token, expiresAt });
+  assert.deepEqual(h.calls.map(item => item.path), ['/agent/api/status']);
+  assert.equal(h.elements.get('agent-phase').textContent, 'Reward credit unverified');
+  assert.equal(h.elements.get('connection-title').textContent, 'Gateway ready · access key added');
+  assert.match(h.elements.get('connection-copy').textContent, /Before running.*validity.*quota are checked/);
+  const unauthenticated = await harness({ paired: false });
+  assert.equal(unauthenticated.calls.length, 0); assert.equal(unauthenticated.elements.get('prepare-task').disabled, true);
+});
+
+test('API credential field is cleared immediately and never persisted in browser storage or preview', async () => {
+  const h = await harness({ credentialConfigured: false });
+  h.elements.get('gateway-key').value = key;
+  await h.submit('credential-form');
+  assert.equal(h.elements.get('gateway-key').value, '');
+  assert.deepEqual(h.calls[1], { path: '/agent/api/configure', body: { apiKey: key } });
+  assert.doesNotMatch(JSON.stringify([...h.values]), /fixture-gateway-key/);
+  assert.equal(h.elements.get('agent-setup').open, false);
+});
+
+test('prepare does not run inference; exact preview needs a separate confirmation and a double click sends once', async () => {
+  let release; const pending = new Promise(resolve => { release = resolve; });
+  const h = await harness({ runResponse: async () => pending });
+  await h.submit('task-form');
+  assert.equal(h.calls.filter(item => item.path.endsWith('/run')).length, 0);
+  assert.equal(h.elements.get('approval-actions').hidden, false);
+  assert.equal(h.elements.get('run-prompt').textContent, baseRun.prompt);
+  const running = h.click('confirm-run'); await h.click('confirm-run');
+  assert.equal(h.calls.filter(item => item.path.endsWith('/run')).length, 1);
+  assert.equal(h.elements.get('active-actions').hidden, false);
+  release({ ok: true, status: 200, json: async () => ({ ...baseRun, status: 'OUTPUT_RECEIVED', output: '<script>unsafe remote content</script>' }) });
+  await running;
+  assert.equal(h.elements.get('output-text').textContent, '<script>unsafe remote content</script>');
+  assert.equal(h.elements.get('output-text').children.length, 0);
+  assert.match(h.elements.get('receipt-note').textContent, /A model response alone is not settlement evidence/);
+});
+
+test('editing a reviewed task invalidates confirmation before any inference is sent', async () => {
+  const h = await harness(); await h.submit('task-form');
+  h.elements.get('task-input').value = 'Different unapproved task.';
+  await h.click('confirm-run');
+  assert.equal(h.calls.filter(item => item.path.endsWith('/run')).length, 0);
+  assert.equal(h.elements.get('approval-actions').hidden, true);
+  assert.match(h.elements.get('agent-message').textContent, /task changed/);
+});
+
+test('an uncertain request never retries and exposes only reconciliation', async () => {
+  const h = await harness({ runResponse: async () => { throw new Error('SECRET diagnostic must stay private'); } });
+  await h.submit('task-form'); await h.click('confirm-run'); await h.click('confirm-run');
+  assert.equal(h.calls.filter(item => item.path.endsWith('/run')).length, 1);
+  assert.equal(h.elements.get('run-status').textContent, 'Outcome unknown');
+  assert.equal(h.elements.get('reconcile-run').hidden, false);
+  assert.doesNotMatch(h.elements.get('agent-message').textContent, /SECRET/);
+  await h.click('reconcile-run');
+  assert.equal(h.calls.at(-1).path, '/agent/api/reconcile');
+  assert.equal(h.calls.filter(item => item.path.endsWith('/run')).length, 1);
+});
+
+test('pending payment freezes new preparation and points to the existing history', async () => {
+  const h = await harness({ spendingFrozen: true, initialRuns: [{ ...baseRun, status: 'UNKNOWN' }] });
+  assert.equal(h.elements.get('prepare-task').disabled, true);
+  assert.match(h.elements.get('connection-copy').textContent, /uncertain record in My runs/);
+  assert.match(h.elements.get('daily-budget-note').textContent, /1 FLOP.*00:00 UTC/);
+  await h.submit('task-form');
+  assert.equal(h.calls.filter(item => item.path.endsWith('/prepare')).length, 0);
+});
+
+test('gateway settled metadata is displayed without claiming chain finality or recovered output', async () => {
+  const reported = { ...baseRun, status: 'PAYMENT_REPORTED', receiptStatus: 'settled', receipt: { settled_spend_raw: '1234567891234567', channel_id: 'channel-fixture' } };
+  const h = await harness({ runResponse: async () => ({ ok: true, status: 200, json: async () => reported }) });
+  await h.submit('task-form'); await h.click('confirm-run');
+  assert.equal(h.elements.get('run-status').textContent, 'Payment status reported');
+  assert.match(h.elements.get('run-explanation').textContent, /model response could not be recovered/);
+  assert.match(h.elements.get('receipt-note').textContent, /not independently verified finalized chain payment/);
+  const facts = h.elements.get('record-facts').children.flatMap(row => row.children.map(child => child.textContent)).join(' ');
+  assert.match(facts, /settled/); assert.match(facts, /0.001234567891234567 FLOP/); assert.match(facts, /channel-fixture/);
+  assert.equal(h.elements.get('run-output').hidden, true);
+});
+
+test('backend error codes become actionable English copy without exposing diagnostics', async () => {
+  const h = await harness({ prepareError: 'CHECK_PENDING_PAYMENT' });
+  await h.submit('task-form');
+  assert.match(h.elements.get('agent-message').textContent, /previous run has an unknown payment status/);
+  assert.doesNotMatch(h.elements.get('agent-message').textContent, /CHECK_PENDING_PAYMENT/);
+});
+
+test('fallback pairing is available only without a session and reads its file locally', async () => {
+  const h = await harness({ paired: false });
+  assert.equal(h.elements.get('pairing-fallback').hidden, false);
+  h.elements.get('pairing-file').files = [{ size: 500, text: async () => JSON.stringify({ schema: 'tclk-blackbox/connector-pairing/v1', connectorUrl: 'http://127.0.0.1:8787/', token, expiresAt }) }];
+  await h.elements.get('pairing-file').listeners.change();
+  assert.equal(h.calls.length, 1); assert.equal(h.calls[0].path, '/agent/api/status');
+  assert.equal(h.elements.get('pairing-fallback').hidden, true);
+  assert.deepEqual(h.calls[0].body, {});
+  assert.equal(h.elements.get('pairing-file').value, '');
+  assert.deepEqual(JSON.parse(h.values.get('blackbox-agent-session')), { token, expiresAt });
+});
+
+test('a definitive run refusal reads persisted state instead of inventing an uncertain payment', async () => {
+  const h = await harness({ initialRuns: [baseRun], runResponse: async () => ({ ok: false, status: 409, json: async () => ({ error: 'ORIGINAL_ACCESS_REQUIRED' }) }) });
+  await h.submit('task-form'); await h.click('confirm-run');
+  assert.equal(h.elements.get('run-status').textContent, 'Ready for review');
+  assert.equal(h.elements.get('approval-actions').hidden, true);
+  assert.match(h.elements.get('agent-message').textContent, /same access key/);
+  assert.equal(h.calls.filter(item => item.path.endsWith('/run')).length, 1);
+  assert.equal(h.calls.at(-1).path, '/agent/api/status');
+});
+
+test('Runner setup explains gateway access and identity limits in English with the global developer credit', () => {
+  assert.match(markup, /<html lang="en">/);
+  assert.match(markup, /Access, identity &amp; rewards/);
+  assert.match(markup, /existing issuer-provided FLOP Testnet key/);
+  assert.match(markup, /does not connect a DID key or a chain wallet/);
+  assert.match(markup, /does not prove reward credit for your wallet/);
+  assert.match(markup, /href="\/agent-guide"/);
+  assert.match(markup, /href="https:\/\/x\.com\/khenzarweb3" target="_blank" rel="noopener noreferrer">@khenzarweb3/);
+  assert.doesNotMatch(markup, /[çğıöşüÇĞİÖŞÜ]|cryptokhenzar|03\.00/);
+});
+
+test('ordinary navigation anchors preserve the saved authenticated session on reload', async () => {
+  for (const hash of ['#agent-task', '#agent-history']) {
+    const h = await harness({ paired: false, savedSession: { token, expiresAt }, hash });
+    assert.deepEqual(h.replaced, []);
+    assert.deepEqual(h.calls.map(item => item.path), ['/agent/api/status']);
+    assert.deepEqual(JSON.parse(h.values.get('blackbox-agent-session')), { token, expiresAt });
+    assert.equal(h.elements.get('connection-title').textContent, 'Gateway ready · access key added');
+  }
+});
+
+test('failed initial status checks surface safe recovery guidance and keep inference disabled', async () => {
+  const h = await harness({ statusError: new Error('SECRET startup failure') });
+  assert.equal(h.elements.get('connection-title').textContent, 'Local connection ready');
+  assert.match(h.elements.get('connection-copy').textContent, /could not be loaded.*Refresh/);
+  assert.equal(h.elements.get('prepare-task').disabled, true);
+  assert.equal(h.elements.get('agent-message').hidden, false);
+  assert.doesNotMatch(h.elements.get('agent-message').textContent, /SECRET/);
+  assert.equal(h.calls.length, 1);
+});
+
+test('English input counts use comma thousands separators', async () => {
+  const h = await harness();
+  h.elements.get('task-input').value = 'x'.repeat(1200);
+  h.elements.get('task-input').listeners.input();
+  assert.equal(h.elements.get('input-count').textContent, '1,200 / 12,000');
+});

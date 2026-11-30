@@ -1,0 +1,62 @@
+import { createServer } from 'node:http';
+import { readFile } from 'node:fs/promises';
+import { createPairing, CONNECTOR_HOST, CONNECTOR_PORT, tokenEqual } from '../hub/pairing.mjs';
+import { AgentService } from './service.mjs';
+
+const assets = new Map([
+  ['/agent', [new URL('../../web/agent.html', import.meta.url), 'text/html; charset=utf-8']],
+  ['/agent-guide', [new URL('../../web/agent-guide.html', import.meta.url), 'text/html; charset=utf-8']],
+  ['/agent-guide.md', [new URL('../../docs/AGENT_RUNNER_GUIDE.md', import.meta.url), 'text/plain; charset=utf-8']],
+  ['/agent-assets/agent-app.js', [new URL('../../web/agent-app.js', import.meta.url), 'text/javascript; charset=utf-8']],
+  ['/agent-assets/agent.css', [new URL('../../web/agent.css', import.meta.url), 'text/css; charset=utf-8']],
+  ['/agent-assets/styles.css', [new URL('../../web/styles.css', import.meta.url), 'text/css; charset=utf-8']],
+]);
+const safeErrors = new Set(['ACCESS_KEY_REQUIRED', 'ACCESS_KEY_INVALID', 'TASK_INVALID', 'BUDGET_INVALID', 'TASK_ID_CONFLICT',
+  'CHECK_PENDING_PAYMENT', 'RUN_ALREADY_ATTEMPTED', 'ORIGINAL_ACCESS_REQUIRED', 'PREVIEW_CHANGED', 'MODEL_UNAVAILABLE',
+  'DAILY_BUDGET_REACHED', 'RECEIPT_BINDING_MISMATCH', 'RECEIPT_BUDGET_MISMATCH', 'RUN_NOT_FOUND', 'RUN_IN_PROGRESS',
+  'GATEWAY_UNAVAILABLE', 'NETWORK_IDENTITY_UNVERIFIED', 'NO_READY_MODELS', 'LOCAL_STATE_BUSY', 'HISTORY_LIMIT_REACHED',
+  'ACCESS_KEY_REFUSED', 'ACCESS_EXPIRED', 'ACCESS_SCOPE_REFUSED', 'ACCESS_QUOTA_LOW', 'ACCESS_UNAVAILABLE']);
+const actions = new Set(['status', 'configure', 'prepare', 'run', 'stop', 'reconcile']);
+
+function json(response, status, value) {
+  const body = JSON.stringify(value); response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' }); response.end(body);
+}
+
+export function agentHandler({ agent, pairing, now = () => Date.now() }) {
+  const rates = new Map();
+  return async (request, response) => {
+    try {
+      const local = `${CONNECTOR_HOST}:${request.socket.localPort}`; const origin = `http://${local}`;
+      if (request.headers.host !== local) return json(response, 403, { error: 'HOST_REFUSED' });
+      const url = new URL(request.url, origin);
+      if (request.method === 'GET' && assets.has(url.pathname)) {
+        const [path, type] = assets.get(url.pathname); const body = await readFile(path);
+        response.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
+          'Referrer-Policy': 'no-referrer', 'Content-Security-Policy': "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" });
+        return response.end(body);
+      }
+      if (request.headers.origin !== origin) return json(response, 403, { error: 'LOCAL_AGENT_ORIGIN_REQUIRED' });
+      const authorization = request.headers.authorization ?? '';
+      if (now() >= Date.parse(pairing.record.expiresAt) || !authorization.startsWith('Bearer ')
+        || !tokenEqual(authorization.slice(7), pairing.record.token)) return json(response, 401, { error: 'PAIRING_REQUIRED' });
+      const minute = Math.floor(now() / 60000); const count = (rates.get(minute) ?? 0) + 1; rates.clear(); rates.set(minute, count);
+      if (count > 120) return json(response, 429, { code: 'RATE_LIMITED' });
+      const action = url.pathname.slice('/agent/api/'.length);
+      if (!url.pathname.startsWith('/agent/api/') || !actions.has(action)) return json(response, 404, { code: 'ROUTE_NOT_ALLOWED' });
+      if (request.method !== 'POST') return json(response, 405, { code: 'METHOD_NOT_ALLOWED' });
+      const chunks = []; let size = 0;
+      for await (const chunk of request) { size += chunk.length; if (size > 32768) throw new Error('TASK_INVALID'); chunks.push(chunk); }
+      let body; try { body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'); } catch { throw new Error('TASK_INVALID'); }
+      return json(response, 200, await agent[action](body));
+    } catch (error) { return json(response, 409, { category: 'AGENT_ERROR', code: safeErrors.has(error.message) ? error.message : 'RUNNER_REFUSED' }); }
+  };
+}
+
+// Standalone startup reuses connector pairing without loading legacy TCLK or custody modules.
+export async function createAgentConnector({ root, port = CONNECTOR_PORT, now, agentService } = {}) {
+  const pairing = await createPairing({ root, port, ...(now ? { now } : {}) });
+  const agent = agentService ?? new AgentService({ root: root ?? 'blackbox/state/deal-hub', ...(now ? { now } : {}) });
+  const handler = agentHandler({ agent, pairing, ...(now ? { now } : {}) });
+  return { pairing, createServer: () => createServer(handler) };
+}

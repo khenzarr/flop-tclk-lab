@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#080908">
+  <meta name="referrer" content="no-referrer">
+  <meta name="description" content="BLACKBOX Agent — local access, bounded FLOP inference and run history in one place.">
+  <title>Agent · TCLK BLACKBOX</title>
+  <link rel="stylesheet" href="/agent-assets/styles.css">
+  <link rel="stylesheet" href="/agent-assets/agent.css">
+  <script type="module" src="/agent-assets/agent-app.js"></script>
+</head>
+<body class="workspace agent-workspace">
+  <a class="skip-link" href="#agent-task">Skip to task</a>
+  <div class="ambient-grid" aria-hidden="true"></div>
+  <header class="site-header agent-header">
+    <a class="brand" href="/agent"><span class="brand-mark" aria-hidden="true"><i></i><i></i></span><span>TCLK <strong>BLACKBOX</strong></span></a>
+    <nav aria-label="Agent navigation"><a aria-current="page" href="#agent-task">Agent</a><a href="#agent-history">My runs</a></nav>
+    <span class="agent-local-label"><span aria-hidden="true"></span> On this computer</span>
+  </header>
+  <main class="agent-main">
+    <section class="agent-intro" aria-labelledby="agent-title">
+      <div><p class="section-kicker">BLACKBOX / AGENT</p><h1 id="agent-title">Give it a task.<br><em>Keep the evidence.</em></h1><p class="agent-lede">Use FLOP models in one place. Choose a task, review its limit and run it.</p></div>
+      <div class="agent-network"><span id="agent-network">FLOP TESTNET</span><strong id="agent-phase">Reward credit unverified</strong><p>Usage and reward evidence are tracked separately. This version does not estimate airdrop earnings.</p></div>
+    </section>
+    <label id="pairing-fallback" class="agent-pairing-fallback" hidden><span>If the launcher could not connect this page</span><strong>Choose the local pairing file</strong><input id="pairing-file" type="file" accept="application/json,.json"><small>Use the file shown by the launcher. It is read on this computer only.</small></label>
+    <noscript><p class="agent-message">JavaScript is required. Enable it for this local page, then reopen Agent.cmd.</p></noscript>
+
+    <div id="agent-message" class="agent-message" role="status" aria-live="polite" hidden></div>
+    <section class="agent-connection" aria-label="Connection and access">
+      <div class="agent-connection-main"><span id="connection-dot" class="agent-status-dot" aria-hidden="true"></span><div><strong id="connection-title">Open with the local launcher</strong><p id="connection-copy">Agent.cmd connects this page automatically. If this message remains, reload the page or see the <a href="/agent-guide">setup guide</a>.</p></div></div>
+      <button id="refresh-status" class="agent-text-button" type="button">Refresh <span aria-hidden="true">↻</span></button>
+    </section>
+
+    <details id="agent-setup" class="agent-setup" open>
+      <summary><span><span class="agent-step">01</span> Connect FLOP access</span><span id="setup-state">First-time setup</span></summary>
+      <form id="credential-form" class="agent-credential-form">
+        <div><label for="gateway-key">Testnet gateway API key</label><p class="agent-help">Use an existing issuer-provided FLOP Testnet key with a spending limit. The local server keeps it in memory for this launch; it is not saved in browser storage.</p></div>
+        <div class="agent-key-entry"><input id="gateway-key" name="gateway-key" type="password" required maxlength="2048" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="Your access key" aria-describedby="key-note"><button id="configure-key" class="button button-quiet" type="submit">Connect</button></div>
+        <p id="key-note" class="agent-help">Do not enter a wallet seed, private key or miner token. Faucet funds do not issue a gateway key.</p>
+      </form>
+      <details class="agent-rules"><summary>Access, identity &amp; rewards</summary><p>This version connects a gateway credential. It does not connect a DID key or a chain wallet. A gateway-reported settlement does not prove reward credit for your wallet.</p><a href="/agent-guide">Read the setup guide →</a></details>
+    </details>
+
+    <div class="agent-grid">
+      <section id="agent-task" class="agent-card agent-compose" aria-labelledby="task-title">
+        <div class="agent-card-head"><div><p class="section-kicker">NEW RUN</p><h2 id="task-title">What shall we work on?</h2></div><span class="agent-step">02</span></div>
+        <div class="agent-presets" role="group" aria-label="Task type">
+          <button type="button" data-task="custom" aria-pressed="true"><strong>Custom task</strong><span>Describe the work</span></button>
+          <button type="button" data-task="release-summary" aria-pressed="false"><strong>Release summary</strong><span>Turn changes into clear notes</span></button>
+          <button type="button" data-task="explain-log" aria-pressed="false"><strong>Explain logs</strong><span>Understand an error and next steps</span></button>
+        </div>
+        <form id="task-form">
+          <label id="task-input-label" for="task-input">Your task</label>
+          <textarea id="task-input" required maxlength="12000" rows="7" placeholder="For example: Turn these changes into concise release notes for users…" aria-describedby="task-help"></textarea>
+          <div class="agent-input-meta"><p id="task-help" class="agent-help">This content is sent to your selected model. Remove secrets first.</p><span id="input-count">0 / 12,000</span></div>
+          <div class="agent-model-row"><label for="agent-model">Model<select id="agent-model" required disabled><option value="">Waiting for connection</option></select></label><details class="agent-budget"><summary>Spending limit <span id="budget-label">0.01 FLOP</span></summary><label for="max-cost">Maximum FLOP for this run</label><input id="max-cost" type="text" inputmode="decimal" value="0.01" maxlength="24" pattern="[0-9]+(\.[0-9]{1,6})?"><p class="agent-help">This is a cap, not a fee or reward estimate.</p><p id="daily-budget-note" class="agent-help">Daily total cap: 1 FLOP. Resets at 00:00 UTC.</p></details></div>
+          <button id="prepare-task" class="button button-primary agent-wide" type="submit" disabled>Review run <span aria-hidden="true">→</span></button>
+        </form>
+      </section>
+
+      <section class="agent-card agent-result" aria-labelledby="result-title">
+        <div class="agent-card-head"><div><p class="section-kicker">WORKSPACE</p><h2 id="result-title">Your result goes here.</h2></div><span id="run-status" class="agent-state" hidden></span></div>
+        <div id="result-empty" class="agent-empty"><span class="agent-empty-mark" aria-hidden="true">↗</span><h3>Review, then run.</h3><p>Prepare a task to see its model and spending cap here. An inference request is sent only after your confirmation.</p><div class="agent-mini-flow"><span>Task</span><i aria-hidden="true">→</i><span>Approval</span><i aria-hidden="true">→</i><span>Result</span></div></div>
+        <div id="run-preview" hidden>
+          <p id="run-explanation" class="agent-run-explanation"></p>
+          <dl id="run-facts" class="agent-facts"></dl>
+          <details class="agent-prompt-detail"><summary>Exact content to send</summary><pre id="run-prompt"></pre></details>
+          <div id="approval-actions" class="agent-approval-actions" hidden><button id="confirm-run" class="button button-primary agent-wide" type="button">Confirm and run</button><button id="edit-task" class="agent-text-button" type="button">Edit task</button></div>
+          <div id="active-actions" class="agent-active-actions" hidden><span class="agent-working"><span aria-hidden="true"></span> Waiting for response</span><button id="stop-run" class="agent-text-button" type="button">Stop waiting</button><p class="agent-help">Stopping local waiting does not undo submitted work or refund a payment.</p></div>
+          <div id="run-output" class="agent-output" hidden><h3>Model response</h3><pre id="output-text"></pre></div>
+          <p id="receipt-note" class="agent-receipt-note" hidden></p>
+          <button id="reconcile-run" class="button button-quiet agent-wide" type="button" hidden>Check status</button>
+          <details class="agent-record-detail"><summary>Run record</summary><dl id="record-facts" class="agent-facts"></dl></details>
+        </div>
+      </section>
+    </div>
+
+    <section id="agent-history" class="agent-history" aria-labelledby="history-title"><div class="agent-history-head"><div><p class="section-kicker">ON THIS COMPUTER</p><h2 id="history-title">My runs</h2></div><span id="history-count">0 runs</span></div><p id="history-empty" class="agent-help">Your local records appear here after your first run.</p><div id="history-list" class="agent-history-list"></div></section>
+    <details class="agent-rules"><summary>About Testnet and rewards</summary><p>This interface does not automatically verify scoring activation or reward eligibility. Check the current phase in the official Testnet rules. A model response or gateway record does not establish finalized chain payment or an airdrop entitlement. Spending routed to a miner under your control is not independent demand.</p><a href="https://flop.finance/testnet/" target="_blank" rel="noopener noreferrer">Official Testnet rules ↗</a> · <a href="/agent-guide">Runner setup guide →</a></details>
+  </main>
+  <footer class="agent-footer"><div class="section-shell"><span class="footer-brand">TCLK BLACKBOX</span><p>Agent Runner · Local control</p><span class="developer-signature">Built by <a href="https://x.com/khenzarweb3" target="_blank" rel="noopener noreferrer">@khenzarweb3</a><span aria-hidden="true">·</span><a href="https://github.com/khenzarr" target="_blank" rel="noopener noreferrer">GitHub</a></span></div></footer>
+</body>
+</html>

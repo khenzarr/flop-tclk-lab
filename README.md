@@ -1,5 +1,19 @@
 # TCLK BLACKBOX
 
+## Local Agent Runner
+
+**Feature preview:** use [`codex/agent-runner`](https://github.com/khenzarr/flop-tclk-lab/tree/codex/agent-runner). The Runner is separate from the released BLACKBOX on `main`. Start with the [step-by-step setup guide](https://github.com/khenzarr/flop-tclk-lab/blob/codex/agent-runner/docs/AGENT_RUNNER_GUIDE.md).
+
+**Local preview, not a reward-ready wallet agent.** The Runner currently uses an existing Testnet gateway credential. It does not connect a DID or wallet, purchase inference directly from your wallet, or establish airdrop attribution. Read the [step-by-step Agent Runner guide](docs/AGENT_RUNNER_GUIDE.md) before setup. The guide covers access, identity, wallets, recovery and current reward limitations.
+
+On Windows, double-click `Agent.cmd` (Node.js 22+ and pnpm are required), or run `pnpm agent`. One process opens the local Agent screen and connects it automatically. No second web server or manual pairing-file import is needed in the normal flow.
+
+Connect an existing FLOP **Testnet gateway API key** in that local screen, choose a task and model, review its maximum cost, and run it once. The key stays in server memory for this launch; it is never saved in browser storage or on disk. No wallet seed or private signing key is requested. Task input is sent to the selected FLOP model; job history is stored under ignored machine-local state. Redact sensitive logs before supplying them to inference.
+
+The runner uses the pinned official `@flop-labs/client@0.2.2`, an exact Testnet genesis guard, a per-request gateway spending cap and a conservative local cap of **1 test FLOP per UTC day**. Each attempted job counts its full approved maximum against that daily cap, even after a released receipt. A lost response or interrupted request blocks replacement work until the same request's receipt is reconciled. Stopping local waiting does not undo paid work. There are no automatic paid retries, faucet claims, chain signatures or Technocore publications.
+
+An inference output, a gateway-reported settled receipt, independently verified chain settlement and airdrop credit are separate claims. This first runner displays **reward credit unverified** and never claims reward eligibility or your own wallet's paid demand from a broker credential. It does not automatically track scoring activation. Testnet access must already exist; faucet funding does not create a gateway key. Gateway health, credential validity or scope may prevent a live run. Official phase changes require review before reward tracking is added. The entire Runner interface, built-in task instructions and setup guide are in English.
+
 **The flight recorder for agent deals.**
 
 **Verify Work (W1):** Import a bounded Technocore transcript through the localhost connector, validate its supported signed records, and open a local-only Flight Record. Raw bytes stay local; `VALID` concerns supplied records, not full room history or contribution credit. No W1 result is signed or published. See [Verify Work](docs/WORKLOAD_W1.md).

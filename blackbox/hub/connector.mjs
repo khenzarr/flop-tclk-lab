@@ -1,4 +1,4 @@
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
@@ -11,10 +11,11 @@ import { describeInput, MAX_INPUT_BYTES, validateTranscript } from '../workloads
 import { publicSafePublication } from '../workloads/validation-publication/service.mjs';
 import { assertReviewedW2Signer } from '../workloads/validation-publication/custody-bridge.mjs';
 import { createProductionW2Service } from '../workloads/validation-publication/production.mjs';
+import { AgentService } from '../agent/service.mjs';
+import { agentHandler } from '../agent/http.mjs';
+import { createPairing, CONNECTOR_HOST, CONNECTOR_PORT, tokenEqual } from './pairing.mjs';
+export { createPairing, CONNECTOR_HOST, CONNECTOR_PORT, PAIRING_TTL_MS } from './pairing.mjs';
 
-export const CONNECTOR_HOST = '127.0.0.1';
-export const CONNECTOR_PORT = 8787;
-export const PAIRING_TTL_MS = 8 * 60 * 60 * 1000;
 export const DEFAULT_ALLOWED_ORIGINS = Object.freeze([
   'http://127.0.0.1:4173',
   'http://localhost:4173',
@@ -22,7 +23,6 @@ export const DEFAULT_ALLOWED_ORIGINS = Object.freeze([
 ]);
 const MAX_BODY = 32 * 1024;
 const sha256 = value => createHash('sha256').update(value).digest('hex');
-const pairingPath = (root, id) => resolve(root, 'pairing', `blackbox-pairing-${id}.json`);
 const IMPORT_TTL_MS = 10 * 60 * 1000;
 const MAX_IMPORTS = 4;
 const importPage = new URL('../workloads/transcript-validation/import.html', import.meta.url);
@@ -33,20 +33,6 @@ function w2SafeError(pathname) {
   if (pathname.endsWith('/publication/prepare')) return { category: 'W2_PUBLICATION_ERROR', code: 'W2_PREPARATION_REFUSED' };
   const codes = { sign: 'W2_SIGNING_REFUSED', submit: 'W2_SUBMISSION_REFUSED', observe: 'W2_OBSERVATION_REFUSED', cancel: 'W2_CANCELLATION_REFUSED' };
   return { category: 'W2_PUBLICATION_ERROR', code: codes[action] ?? 'W2_PUBLICATION_REFUSED' };
-}
-
-export async function createPairing({ root = HUB_ROOT, now = () => Date.now(), random = randomBytes, port = CONNECTOR_PORT } = {}) {
-  const createdAtMs = now(); const id = random(8).toString('hex'); const token = random(32).toString('base64url');
-  const record = { schema: 'tclk-blackbox/connector-pairing/v1', connectorUrl: `http://${CONNECTOR_HOST}:${port}`,
-    sessionId: id, token, createdAt: new Date(createdAtMs).toISOString(), expiresAt: new Date(createdAtMs + PAIRING_TTL_MS).toISOString() };
-  await mkdir(resolve(root, 'pairing'), { recursive: true, mode: 0o700 });
-  const path = pairingPath(root, id); await writeFile(path, `${JSON.stringify(record, null, 2)}\n`, { flag: 'wx', mode: 0o600 });
-  return Object.freeze({ record, path });
-}
-
-function tokenEqual(left, right) {
-  const a = Buffer.from(left ?? '', 'utf8'); const b = Buffer.from(right ?? '', 'utf8');
-  return a.length === b.length && a.length > 0 && timingSafeEqual(a, b);
 }
 
 async function readBody(request) {
@@ -70,11 +56,13 @@ function localPage(response, body, type) {
 }
 
 export async function createConnector({ root = HUB_ROOT, port = CONNECTOR_PORT, now = () => Date.now(),
-  origins = DEFAULT_ALLOWED_ORIGINS, mode = 'real', transport, identityManager, publicationService } = {}) {
+  origins = DEFAULT_ALLOWED_ORIGINS, mode = 'real', transport, identityManager, publicationService, agentService } = {}) {
   const pairing = await createPairing({ root, now, port });
   const executor = mode === 'simulated' ? new SimulatedExecutor({ submitOutcomes: ['SUBMISSION_UNCERTAIN', 'ACK_RECEIVED'] }) : new RealExecutor({ root, ...(transport ? { transport } : {}) });
   const engine = new DealEngine({ root, executor }); const rate = new Map();
   const imports = new Map();
+  const agent = agentService ?? new AgentService({ root, now });
+  const handleAgent = agentHandler({ agent, pairing, now });
   const identities = identityManager ?? new IdentityManager({ root, now, ...(mode === 'simulated' ? { identityRoot: null } : {}) });
   let activePublication = publicationService;
   if (!activePublication && mode === 'real') {
@@ -83,6 +71,8 @@ export async function createConnector({ root = HUB_ROOT, port = CONNECTOR_PORT, 
   const allowedOrigins = new Set([...origins, `http://${CONNECTOR_HOST}:${port}`]);
 
   async function handler(request, response) {
+    const url = new URL(request.url ?? '/', `http://${CONNECTOR_HOST}:${port}`);
+    if (['/agent', '/agent-guide', '/agent-guide.md'].includes(url.pathname) || url.pathname.startsWith('/agent-assets/') || url.pathname.startsWith('/agent/api/')) return handleAgent(request, response);
     const origin = request.headers.origin;
     if (origin && !allowedOrigins.has(origin)) return json(response, 403, { error: 'ORIGIN_REFUSED' });
     if (origin) {
@@ -91,7 +81,6 @@ export async function createConnector({ root = HUB_ROOT, port = CONNECTOR_PORT, 
       if (request.headers['access-control-request-private-network'] === 'true') response.setHeader('Access-Control-Allow-Private-Network', 'true');
     }
     if (request.method === 'OPTIONS') return response.writeHead(204).end();
-    const url = new URL(request.url ?? '/', `http://${CONNECTOR_HOST}:${port}`);
     if (request.method === 'GET' && url.pathname === '/health') return json(response, 200, { status: 'CONNECTOR_FOUND', pairingRequired: true, loopbackOnly: true });
     if (request.method === 'GET' && (url.pathname === '/workloads/import' || url.pathname === '/workloads/import.js')) {
       const bytes = await readFile(url.pathname.endsWith('.js') ? importScript : importPage);
