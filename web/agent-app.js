@@ -129,15 +129,22 @@ export function bindAgentMotion({ scene, motionPreference, requestFrame, cancelF
 
 export function createAgentApp({ document, location, history, sessionStorage, fetch, crypto, injectedWeb3 = {}, now = () => Date.now() }) {
   const byId = id => document.getElementById(id);
-  const state = { session: null, funding: 'gateway', task: 'custom', remote: null, prepared: null, draft: null, shownRun: null, busy: false, activeId: null, runs: [] };
+  const state = { session: null, funding: 'gateway', task: 'custom', remote: null, prepared: null, draft: null, shownRun: null, busy: false, preparing: false, activeId: null, runs: [] };
   const make = (tag, text, className = '') => { const node = document.createElement(tag); if (text !== undefined) node.textContent = text; if (className) node.className = className; return node; };
 
   function message(text, tone = '') { const node = byId('agent-message'); node.textContent = text; node.dataset.tone = tone; node.hidden = false; }
   function safeError(error) {
     const minimum = error?.code === 'WALLET_ESCROW_TOO_LOW' && typeof error.minimumEscrowRaw === 'string'
       && /^[1-9][0-9]{0,39}$/.test(error.minimumEscrowRaw) ? flopFromRaw(error.minimumEscrowRaw) : null;
-    message(minimum ? `This miner currently requires at least ${minimum} FLOP in escrow. Chain fees are extra. Choose an amount explicitly within your budget; nothing was sent.`
-      : ERROR_COPY[error?.code] ?? 'The action could not complete. Check your local connection and FLOP access.', 'error');
+    const limit = state.remote?.dailyLimitFlop;
+    const parts = typeof limit === 'string' && limit.length <= 40 && /^(?:0|[1-9][0-9]*)(?:\.[0-9]{1,6})?$/.test(limit) ? limit.split('.') : null;
+    const limitRaw = parts ? BigInt(parts[0]) * 10n ** 18n + BigInt((parts[1] ?? '').padEnd(18, '0')) : null;
+    const overLimit = minimum && limitRaw !== null && BigInt(error.minimumEscrowRaw) > limitRaw;
+    const text = minimum ? `This miner currently requires at least ${minimum} FLOP in escrow. Chain fees are extra. ${overLimit
+      ? `The minimum also exceeds the local daily limit of ${limit} FLOP. This miner cannot be used within the current limit. No amount or limit was changed.`
+      : 'Choose an amount explicitly within your budget; nothing was sent.'}`
+      : ERROR_COPY[error?.code] ?? 'The action could not complete. Check your local connection and FLOP access.';
+    message(text, 'error'); return text;
   }
   const wallet = createWalletController({ document, injectedWeb3, request, onError: safeError,
     onChange: ({ type, value }) => {
@@ -180,6 +187,8 @@ export function createAgentApp({ document, location, history, sessionStorage, fe
     const ready = state.session && (walletMode ? Boolean(wallet.view().account?.address)
       : state.remote?.credentialConfigured === true && state.remote?.gateway?.ready === true) && state.remote?.spendingFrozen !== true;
     byId('prepare-task').disabled = state.busy || !ready;
+    byId('prepare-task').textContent = state.preparing ? state.funding === 'wallet' ? 'Checking session…' : 'Preparing review…' : 'Review run';
+    byId('task-form').setAttribute('aria-busy', String(state.preparing));
     byId('configure-key').disabled = state.busy || !state.session;
     for (const id of ['task-input', 'agent-model', 'max-cost']) byId(id).disabled = state.busy || (id === 'agent-model' && !state.remote?.models?.length);
     for (const button of document.querySelectorAll('[data-task]')) button.disabled = state.busy;
@@ -197,7 +206,7 @@ export function createAgentApp({ document, location, history, sessionStorage, fe
 
   function renderStage() {
     const status = state.shownRun?.status;
-    const stage = ['SUBMITTING', 'WALLET_RUNNING', 'WALLET_SIGNING'].includes(status) ? 'running' : status === 'UNKNOWN' ? 'unknown'
+    const stage = state.preparing ? 'review' : ['SUBMITTING', 'WALLET_RUNNING', 'WALLET_SIGNING'].includes(status) ? 'running' : status === 'UNKNOWN' ? 'unknown'
       : ['OUTPUT_RECEIVED', 'PAYMENT_REPORTED', 'COMPLETE', 'REFUNDED'].includes(status) ? 'result'
         : status === 'PREPARED' && state.prepared?.id === state.shownRun.id ? 'review' : 'idle';
     if (document.body) document.body.dataset.agentStage = stage;
@@ -206,6 +215,21 @@ export function createAgentApp({ document, location, history, sessionStorage, fe
   function scrollToResult() {
     const reducedMotion = document.defaultView?.matchMedia?.('(prefers-reduced-motion: reduce)');
     byId('result-title').scrollIntoView?.({ behavior: reducedMotion?.matches ? 'instant' : 'smooth', block: 'center' });
+  }
+
+  function showReviewFeedback(text, pending = false) {
+    state.preparing = pending; state.prepared = null; state.shownRun = null;
+    byId('task-feedback').hidden = false; byId('task-feedback').textContent = text;
+    byId('task-feedback').dataset.tone = pending ? 'pending' : 'error';
+    byId('result-empty').hidden = true; byId('run-preview').hidden = false;
+    byId('run-preview').dataset.previewState = pending ? 'checking' : 'refused';
+    byId('result-title').textContent = pending ? 'Checking your review.' : 'Review needs attention.';
+    byId('run-status').hidden = false; byId('run-status').textContent = pending ? 'Checking session' : 'Not ready';
+    byId('run-status').dataset.state = pending ? 'PREVIEW_CHECKING' : 'PREVIEW_REFUSED';
+    byId('run-explanation').textContent = text;
+    byId('run-facts').replaceChildren(); byId('record-facts').replaceChildren(); byId('run-prompt').textContent = '';
+    for (const id of ['approval-actions', 'active-actions', 'run-output', 'receipt-note', 'reconcile-run', 'wallet-cancel-preview']) byId(id).hidden = true;
+    renderStage(); scrollToResult();
   }
 
   function renderConnection() {
@@ -271,6 +295,7 @@ export function createAgentApp({ document, location, history, sessionStorage, fe
   }
   function renderRun(run, { approve = false } = {}) {
     state.shownRun = run;
+    byId('run-preview').dataset.previewState = 'record';
     renderStage();
     const [label, explanation] = run.funding === 'wallet' && run.status === 'PAYMENT_REPORTED'
       ? ['Payment finalized · output unavailable', 'The exact settlement was matched in finalized Testnet history, but the model response was not recovered. This session will not be sent again. Reward credit remains unverified.']
@@ -357,6 +382,9 @@ export function createAgentApp({ document, location, history, sessionStorage, fe
       catch (error) { safeError(error); }
     });
     for (const id of ['wallet-model', 'wallet-fee', 'wallet-miner', 'wallet-endpoint']) byId(id).addEventListener('input', dirtyPreview);
+    byId('task-form').addEventListener('invalid', () => {
+      if (!state.busy) showReviewFeedback('Check the required task fields, model and positive spending amount. Nothing was sent.');
+    }, true);
     byId('pairing-file').addEventListener('change', async () => {
       if (state.session) return;
       const field = byId('pairing-file'); const file = field.files?.[0]; field.value = '';
@@ -388,14 +416,20 @@ export function createAgentApp({ document, location, history, sessionStorage, fe
     byId('task-form').addEventListener('submit', async event => {
       event.preventDefault(); if (state.busy || byId('prepare-task').disabled) return;
       const draft = currentDraft();
-      if (!draft.input || draft.input.length > 12000 || !draft.model || !/^(?:0|[1-9][0-9]{0,5})(?:\.[0-9]{1,6})?$/.test(draft.maxCostFlop) || !/[1-9]/.test(draft.maxCostFlop)) return message('A task, model and positive spending cap are required.', 'error');
-      state.busy = true; updateControls();
+      if (!draft.input || draft.input.length > 12000 || !draft.model || !/^(?:0|[1-9][0-9]{0,5})(?:\.[0-9]{1,6})?$/.test(draft.maxCostFlop) || !/[1-9]/.test(draft.maxCostFlop)) {
+        showReviewFeedback('A task, model and positive spending cap are required. Nothing was sent.'); updateControls(); return;
+      }
+      state.busy = true;
+      showReviewFeedback(state.funding === 'wallet'
+        ? 'Checking the miner, model, required escrow and chain fee. No transaction or inference request has been sent.'
+        : 'Preparing the exact prompt, model and spending cap. No inference request has been sent.', true);
+      byId('agent-message').hidden = true; updateControls();
       try {
         const run = state.funding === 'wallet' ? await wallet.prepare({ requestId: crypto.randomUUID(), ...draft }) : await request('prepare', { requestId: crypto.randomUUID(), ...draft });
         state.prepared = run; state.draft = draft; upsertRun(run); renderRun(run, { approve: true });
-        byId('agent-message').hidden = true; scrollToResult();
-      } catch (error) { safeError(error); }
-      finally { state.busy = false; updateControls(); }
+        byId('agent-message').hidden = true; byId('task-feedback').hidden = true; scrollToResult();
+      } catch (error) { showReviewFeedback(safeError(error)); }
+      finally { state.busy = false; state.preparing = false; renderStage(); updateControls(); }
     });
     byId('confirm-run').addEventListener('click', async () => {
       if (state.busy || !state.prepared || state.shownRun?.id !== state.prepared.id) return;

@@ -313,7 +313,83 @@ test('an insufficient wallet escrow displays the exact minimum without increasin
   h.elements.get('wallet-endpoint').value = 'https://miner.example'; h.elements.get('wallet-fee').value = '0.001';
   await h.submit('task-form');
   assert.match(h.elements.get('agent-message').textContent, /at least 0.02 FLOP in escrow.*Chain fees are extra/);
+  assert.equal(h.elements.get('task-feedback').hidden, false);
+  assert.match(h.elements.get('task-feedback').textContent, /at least 0.02 FLOP in escrow/);
+  assert.match(h.elements.get('run-explanation').textContent, /at least 0.02 FLOP in escrow/);
+  assert.equal(h.elements.get('result-empty').hidden, true);
+  assert.equal(h.elements.get('run-preview').dataset.previewState, 'refused');
+  assert.equal(h.elements.get('approval-actions').hidden, true);
+  assert.equal(h.elements.get('prepare-task').textContent, 'Review run');
+  assert.equal(h.elements.get('prepare-task').disabled, false);
   assert.doesNotMatch(h.elements.get('agent-message').textContent, /must-not-leak/);
   assert.equal(h.elements.get('max-cost').value, '0.01');
   assert.equal(h.calls.filter(item => /walletRun|walletSign/.test(item.path)).length, 0); h.app.dispose();
+});
+
+test('wallet review shows visible read-only progress before preparation resolves without inventing a run record', async () => {
+  const address = '5'.repeat(48); let resolve;
+  const h = await harness({ credentialConfigured: false, reducedMotion: true, injectedWeb3: {
+    talisman: { enable: async () => ({ accounts: { get: async () => [{ address }] }, signer: { signPayload: async () => assert.fail('No signature during review') } }) },
+  }, walletRequest: async (action, body) => {
+    if (action === 'walletConnect') return { connected: true, account: { address: body.address, source: body.source } };
+    if (action === 'walletPrepare') return new Promise(accept => { resolve = accept; });
+    throw new Error('Unexpected wallet action');
+  } });
+  await h.click('funding-wallet'); await h.click('wallet-connect');
+  h.elements.get('wallet-model').value = model; h.elements.get('wallet-miner').value = '6'.repeat(48);
+  h.elements.get('wallet-endpoint').value = 'https://miner.example'; h.elements.get('wallet-fee').value = '0.01';
+  const reviewing = h.submit('task-form');
+  assert.equal(h.elements.get('prepare-task').disabled, true);
+  assert.equal(h.elements.get('prepare-task').textContent, 'Checking session…');
+  assert.equal(h.elements.get('task-form')['aria-busy'], 'true');
+  assert.equal(h.elements.get('task-feedback').hidden, false);
+  assert.match(h.elements.get('run-explanation').textContent, /Checking the miner.*No transaction or inference request has been sent/);
+  assert.equal(h.elements.get('run-preview').dataset.previewState, 'checking');
+  assert.equal(h.elements.get('record-facts').children.length, 0);
+  assert.equal(h.elements.get('history-count').textContent, '0 runs');
+  assert.equal(h.elements.get('approval-actions').hidden, true);
+  assert.equal(h.scrolls.at(-1).behavior, 'instant');
+  resolve({ ...baseRun, funding: 'wallet', approvalHash: 'a'.repeat(64), walletPlan: { agentAddress: address, callHex: '0x0102' } });
+  await reviewing;
+  assert.equal(h.elements.get('task-feedback').hidden, true);
+  assert.equal(h.elements.get('task-form')['aria-busy'], 'false');
+  assert.equal(h.elements.get('run-preview').dataset.previewState, 'record');
+  assert.equal(h.elements.get('approval-actions').hidden, false);
+  assert.equal(h.elements.get('prepare-task').textContent, 'Review run');
+  assert.equal(h.calls.filter(item => /walletRun|walletSign/.test(item.path)).length, 0); h.app.dispose();
+});
+
+test('a miner minimum above the local daily limit is explicit beside the form and in the workspace', async () => {
+  const address = '5'.repeat(48);
+  const h = await harness({ credentialConfigured: false, injectedWeb3: {
+    talisman: { enable: async () => ({ accounts: { get: async () => [{ address }] }, signer: { signPayload: async () => assert.fail('No signature during review') } }) },
+  }, walletRequest: async (action, body) => {
+    if (action === 'walletConnect') return { connected: true, account: { address: body.address, source: body.source } };
+    if (action === 'walletPrepare') return new Response(JSON.stringify({ code: 'WALLET_ESCROW_TOO_LOW', minimumEscrowRaw: '1248759920605350000' }), { status: 409 });
+    throw new Error('Unexpected wallet action');
+  } });
+  await h.click('funding-wallet'); await h.click('wallet-connect');
+  h.elements.get('wallet-model').value = model; h.elements.get('wallet-miner').value = '6'.repeat(48);
+  h.elements.get('wallet-endpoint').value = 'https://miner.example'; h.elements.get('wallet-fee').value = '0.01';
+  await h.submit('task-form');
+  for (const id of ['task-feedback', 'run-explanation']) {
+    assert.match(h.elements.get(id).textContent, /at least 1\.24875992060535 FLOP/);
+    assert.match(h.elements.get(id).textContent, /exceeds the local daily limit of 1 FLOP.*cannot be used within the current limit.*No amount or limit was changed/);
+  }
+  assert.equal(h.elements.get('max-cost').value, '0.01'); assert.equal(h.elements.get('wallet-fee').value, '0.01');
+  assert.equal(h.elements.get('approval-actions').hidden, true);
+  assert.equal(h.calls.filter(item => /walletRun|walletSign/.test(item.path)).length, 0); h.app.dispose();
+});
+
+test('invalid review input stays visible and cannot revive an earlier approval', async () => {
+  const h = await harness(); await h.submit('task-form');
+  const requests = h.calls.length;
+  h.elements.get('max-cost').value = '0'; await h.submit('task-form');
+  assert.equal(h.elements.get('task-feedback').hidden, false);
+  assert.match(h.elements.get('run-explanation').textContent, /positive spending cap.*Nothing was sent/);
+  assert.equal(h.elements.get('approval-actions').hidden, true);
+  await h.click('confirm-run'); assert.equal(h.calls.length, requests);
+  h.elements.get('task-form').listeners.invalid();
+  assert.match(h.elements.get('task-feedback').textContent, /Check the required task fields/);
+  assert.equal(h.calls.length, requests); h.app.dispose();
 });
