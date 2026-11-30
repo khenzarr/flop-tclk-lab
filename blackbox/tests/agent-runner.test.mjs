@@ -30,10 +30,10 @@ async function harness(options = {}) {
     async receipt(key, run) { calls.receipt += 1; assert.equal(key, ACCESS);
       return options.receipt ? options.receipt(run, calls.receipt) : receiptFor(run, { state: 'settled', settled_spend_raw: '1000000000000000' }); },
   };
-  const service = new AgentService({ root, gateway, now: () => now, dailyLimitFlop: options.dailyLimitFlop ?? '1' });
+  const service = new AgentService({ root, gateway, now: () => now, ...(Object.hasOwn(options, 'dailyLimitFlop') ? { dailyLimitFlop: options.dailyLimitFlop } : {}) });
   service.configure({ apiKey: ACCESS });
   return { root, service, gateway, calls, advance: value => { now += value; },
-    restart: () => { const next = new AgentService({ root, gateway, now: () => now, dailyLimitFlop: options.dailyLimitFlop ?? '1' });
+    restart: () => { const next = new AgentService({ root, gateway, now: () => now, ...(Object.hasOwn(options, 'dailyLimitFlop') ? { dailyLimitFlop: options.dailyLimitFlop } : {}) });
       next.configure({ apiKey: ACCESS }); return next; } };
 }
 const prepare = (h, changes = {}) => h.service.prepare({ requestId: randomUUID(), task: 'custom', input: 'Explain this change.', model: MODEL, maxCostFlop: '0.1', ...changes });
@@ -73,8 +73,8 @@ test('Agent duplicate Run submits once and preserves the original Stop controlle
   } finally { await cleanup(h); }
 });
 
-test('Agent rejects invalid costs and keeps the full attempted cap charged to its daily budget', async () => {
-  const h = await harness({ receipt: run => receiptFor(run, { state: 'released' }) });
+test('an explicitly configured finite daily cap still rejects invalid costs and counts prior attempts', async () => {
+  const h = await harness({ dailyLimitFlop: '1', receipt: run => receiptFor(run, { state: 'released' }) });
   try {
     for (const maxCostFlop of ['0', '-1', '1e-3', '0.0000001', '1.1', ' 0.1', '01', 0.1]) {
       await assert.rejects(() => prepare(h, { maxCostFlop }), /BUDGET_INVALID/);
@@ -85,6 +85,28 @@ test('Agent rejects invalid costs and keeps the full attempted cap charged to it
     assert.equal(h.calls.post, 1);
     const stored = await h.service.store.read(first.id);
     assert.equal(stored.receiptStatus, 'released'); assert.equal(stored.receipt.settled_spend_raw, null);
+  } finally { await cleanup(h); }
+});
+
+test('default Agent has no daily cap across multiple approved runs or restart and retains exact per-run budgets', async () => {
+  const h = await harness();
+  try {
+    assert.equal((await h.service.status()).dailyLimitFlop, null);
+    const first = await prepare(h, { maxCostFlop: '3.5' });
+    assert.equal(h.calls.post, 0); assert.equal(first.maxCostFlop, '3.5');
+    await h.service.run({ id: first.id });
+    h.service = h.restart();
+    const second = await prepare(h, { maxCostFlop: '7' });
+    assert.equal(h.calls.post, 1); await h.service.run({ id: second.id });
+    assert.equal(h.calls.post, 2); assert.equal((await h.service.status()).dailyLimitFlop, null);
+    assert.equal((await h.service.store.read(first.id)).body.max_cost_flop, 3.5);
+    assert.equal((await h.service.store.read(second.id)).body.max_cost_flop, 7);
+    await assert.rejects(h.service.run({ id: first.id }), /RUN_ALREADY_ATTEMPTED/);
+    assert.equal(h.calls.post, 2);
+    for (const maxCostFlop of ['0', '-1', '1e3', '0.0000001', '9007199254740993', 7]) {
+      await assert.rejects(prepare(h, { maxCostFlop }), /BUDGET_INVALID/);
+    }
+    assert.equal(h.calls.post, 2);
   } finally { await cleanup(h); }
 });
 

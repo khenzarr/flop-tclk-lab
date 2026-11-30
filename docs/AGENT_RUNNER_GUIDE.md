@@ -94,6 +94,6 @@ Read **Model response**, then open **Run record** for the request and payment in
 | Key expired or refused | Request help from the gateway issuer. New access is not guaranteed. |
 | Previous payment pending | Open that record in **My runs** and select **Check status**. |
 
-The local daily cap is **1 test FLOP**, resetting at **00:00 UTC**. It is shared by both payment modes; wallet attempts also count their fee allowance. The Runner does not connect a Technocore DID or claim an airdrop. [Limits and recovery details](reference/AGENT_RUNNER_DETAILS.md).
+There is **no local daily spending cap**. You still choose and approve the amount for every run; gateway quotas, miner minimum escrow and available balance still apply. The Runner does not connect a Technocore DID or claim an airdrop. [Limits and recovery details](reference/AGENT_RUNNER_DETAILS.md).
 
 [Back to the README](../README.md) · [All documentation](README.md)

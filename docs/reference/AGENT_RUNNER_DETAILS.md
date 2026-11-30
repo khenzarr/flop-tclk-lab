@@ -32,8 +32,8 @@ Cooperative settlement pays the full approved escrow, including protocol burn. C
 ## Spending and recovery
 
 - Default run amount: **0.01 FLOP**. Gateway mode uses a cap; wallet mode pays the full escrow on cooperative settlement. Neither is a reward estimate.
-- Local daily cap: **1 test FLOP**, resetting at **00:00 UTC**.
-- Every attempted job counts its full approved cap against that local allowance, even if a later receipt reports released funds. Wallet attempts additionally count the full approved fee allowance.
+- There is **no local daily spending cap by default**. Each run still requires its own positive amount and explicit approval; wallet runs also require the exact transaction signature and a fee allowance.
+- Gateway credential quotas, miner minimum escrow, chain fees and available wallet balance remain separate requirements. Removing the local daily cap does not change them or authorize a background run.
 - The approved per-request cap is also sent to the gateway.
 - There are no automatic paid retries or background inference loops.
 - An uncertain request blocks replacement work until its original receipt is reconciled. Do not edit local records to bypass this.

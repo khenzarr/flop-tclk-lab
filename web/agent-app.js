@@ -34,13 +34,13 @@ const ERROR_COPY = Object.freeze({
   ACCESS_QUOTA_LOW: 'The remaining access quota does not cover this run cap. Review the cap and available quota.',
   ACCESS_UNAVAILABLE: 'Gateway access checks are unavailable. The run was not sent; you can check again later.',
   TASK_INVALID: 'The task was not accepted. Check the input length and selected model.',
-  BUDGET_INVALID: 'Invalid spending cap. Enter a positive amount within the daily cap, with up to six decimal places.',
+  BUDGET_INVALID: 'Invalid spending amount. Enter a positive amount with up to six decimal places.',
   CHECK_PENDING_PAYMENT: 'The previous run has an unknown payment status. Open its record in My runs and check its status.',
   RUN_ALREADY_ATTEMPTED: 'This run was already sent. Check the existing record; it cannot be sent again.',
   ORIGINAL_ACCESS_REQUIRED: 'Connect the same access key used for the original run to check this record.',
   PREVIEW_CHANGED: 'The approval preview changed. Review the task again before running it.',
   MODEL_UNAVAILABLE: 'The selected model is unavailable. Refresh the model list.',
-  DAILY_BUDGET_REACHED: 'The daily total cap was reached. You can review existing runs; the cap resets at 00:00 UTC.',
+  DAILY_BUDGET_REACHED: 'A configured daily cap was reached. Review the existing record and current settings.',
   RECEIPT_BINDING_MISMATCH: 'The gateway payment record did not match this run. Review the existing record before sending anything new.',
   RECEIPT_BUDGET_MISMATCH: 'The gateway payment amount did not match the approved cap. Stop spending and review the existing record.',
   GATEWAY_UNAVAILABLE: 'The FLOP gateway is unavailable. Refresh the connection later.',
@@ -133,19 +133,25 @@ export function createAgentApp({ document, location, history, sessionStorage, fe
   const byId = id => document.getElementById(id);
   const state = { session: null, funding: 'gateway', task: 'custom', remote: null, prepared: null, draft: null, shownRun: null, busy: false, preparing: false, walletConnecting: false, activeId: null, runs: [] };
   const make = (tag, text, className = '') => { const node = document.createElement(tag); if (text !== undefined) node.textContent = text; if (className) node.className = className; return node; };
+  function dailyLimit() {
+    const text = state.remote?.dailyLimitFlop;
+    if (typeof text !== 'string' || text.length > 40 || !/^(?:0|[1-9][0-9]*)(?:\.[0-9]{1,6})?$/.test(text)) return null;
+    const [whole, fraction = ''] = text.split('.'); const raw = BigInt(whole) * 10n ** 18n + BigInt(fraction.padEnd(18, '0'));
+    return raw > 0n ? { text, raw } : null;
+  }
 
   function message(text, tone = '') { const node = byId('agent-message'); node.textContent = text; node.dataset.tone = tone; node.dataset.errorCode = ''; node.dataset.errorScope = ''; node.hidden = false; }
   function safeError(error, scope = '') {
     const minimum = error?.code === 'WALLET_ESCROW_TOO_LOW' && typeof error.minimumEscrowRaw === 'string'
       && /^[1-9][0-9]{0,39}$/.test(error.minimumEscrowRaw) ? flopFromRaw(error.minimumEscrowRaw) : null;
-    const limit = state.remote?.dailyLimitFlop;
-    const parts = typeof limit === 'string' && limit.length <= 40 && /^(?:0|[1-9][0-9]*)(?:\.[0-9]{1,6})?$/.test(limit) ? limit.split('.') : null;
-    const limitRaw = parts ? BigInt(parts[0]) * 10n ** 18n + BigInt((parts[1] ?? '').padEnd(18, '0')) : null;
-    const overLimit = minimum && limitRaw !== null && BigInt(error.minimumEscrowRaw) > limitRaw;
+    const limit = dailyLimit();
+    const overLimit = minimum && limit !== null && BigInt(error.minimumEscrowRaw) > limit.raw;
     const text = minimum ? `This miner currently requires at least ${minimum} FLOP in escrow. Chain fees are extra. ${overLimit
-      ? `The minimum also exceeds the local daily limit of ${limit} FLOP. This miner cannot be used within the current limit. No amount or limit was changed.`
+      ? `The minimum also exceeds the local daily limit of ${limit.text} FLOP. This miner cannot be used within the current limit. No amount or limit was changed.`
       : 'Choose an amount explicitly within your budget; nothing was sent.'}`
-      : ERROR_COPY[error?.code] ?? 'The action could not complete. Check your local connection and FLOP access.';
+      : error?.code === 'BUDGET_INVALID' && limit ? `${ERROR_COPY.BUDGET_INVALID} Keep it within the configured daily cap of ${limit.text} FLOP.`
+        : error?.code === 'DAILY_BUDGET_REACHED' && limit ? `The daily total cap of ${limit.text} FLOP was reached. You can review existing runs; the cap resets at 00:00 UTC.`
+          : ERROR_COPY[error?.code] ?? 'The action could not complete. Check your local connection and FLOP access.';
     message(text, 'error'); byId('agent-message').dataset.errorCode = Object.hasOwn(ERROR_COPY, error?.code ?? '') ? error.code : '';
     byId('agent-message').dataset.errorScope = scope; return text;
   }
@@ -254,7 +260,8 @@ export function createAgentApp({ document, location, history, sessionStorage, fe
     byId('agent-setup').open = !credential;
     byId('agent-network').textContent = value?.network ?? 'FLOP TESTNET';
     byId('agent-phase').textContent = 'Reward credit unverified';
-    byId('daily-budget-note').textContent = `Daily total cap: ${value?.dailyLimitFlop ?? '1'} FLOP. Resets at 00:00 UTC.`;
+    const limit = dailyLimit();
+    byId('daily-budget-note').textContent = limit ? `Daily total cap: ${limit.text} FLOP. Resets at 00:00 UTC.` : 'No local daily cap. Review and approve each run.';
     if (state.funding === 'wallet') {
       const account = wallet.view().account;
       byId('connection-title').textContent = !state.session ? 'BLACKBOX connection required' : frozen ? 'Previous payment status pending' : account ? 'FLOP Testnet account selected' : 'Connect your FLOP wallet';

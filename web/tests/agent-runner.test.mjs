@@ -18,7 +18,7 @@ function element(tag = 'div') {
 }
 const submitEvent = () => ({ preventDefault() {} });
 
-async function harness({ paired = true, credentialConfigured = true, runResponse, configureResponse, initialRuns = [], spendingFrozen = false, prepareError, statusError, savedSession, hash, reducedMotion = false, injectedWeb3 = {}, walletRequest } = {}) {
+async function harness({ paired = true, credentialConfigured = true, runResponse, configureResponse, initialRuns = [], spendingFrozen = false, dailyLimitFlop = null, omitDailyLimit = false, prepareError, statusError, savedSession, hash, reducedMotion = false, injectedWeb3 = {}, walletRequest } = {}) {
   const elements = new Map(Array.from(markup.matchAll(/id="([^"]+)"/g), ([, id]) => [id, element()]));
   const presets = ['custom', 'release-summary', 'explain-log'].map(task => { const node = element('button'); node.dataset.task = task; return node; });
   const body = element('body'); const scrolls = [];
@@ -35,7 +35,7 @@ async function harness({ paired = true, credentialConfigured = true, runResponse
     const body = JSON.parse(options.body); calls.push({ path, body });
     let value;
     if (path.includes('/wallet') && walletRequest) { value = await walletRequest(path.split('/').at(-1), body); if (value instanceof Response) return value; }
-    else if (path.endsWith('/status')) { assert.ok(options.signal instanceof AbortSignal); if (statusError) throw statusError; value = { network: 'FLOP Testnet', phase: 'NOT_VERIFIED', credentialConfigured: credential, gateway: { ready: true }, dailyLimitFlop: '1', spendingFrozen, models: [{ id: model, name: 'Fixture model' }], runs: initialRuns }; }
+    else if (path.endsWith('/status')) { assert.ok(options.signal instanceof AbortSignal); if (statusError) throw statusError; value = { network: 'FLOP Testnet', phase: 'NOT_VERIFIED', credentialConfigured: credential, gateway: { ready: true }, ...(omitDailyLimit ? {} : { dailyLimitFlop }), spendingFrozen, models: [{ id: model, name: 'Fixture model' }], runs: initialRuns }; }
     else if (path.endsWith('/configure')) { credential = true; value = configureResponse ?? { credentialConfigured: true }; }
     else if (path.endsWith('/prepare')) { if (prepareError) return { ok: false, status: 409, json: async () => ({ error: prepareError }) }; value = { ...baseRun, ...body }; }
     else if (path.endsWith('/run')) { if (runResponse) return runResponse(body); value = { ...baseRun, status: 'OUTPUT_RECEIVED', output: 'A useful fixture result.' }; }
@@ -114,7 +114,7 @@ test('pending payment freezes new preparation and points to the existing history
   const h = await harness({ spendingFrozen: true, initialRuns: [{ ...baseRun, status: 'UNKNOWN' }] });
   assert.equal(h.elements.get('prepare-task').disabled, true);
   assert.match(h.elements.get('connection-copy').textContent, /uncertain record in My runs/);
-  assert.match(h.elements.get('daily-budget-note').textContent, /1 FLOP.*00:00 UTC/);
+  assert.equal(h.elements.get('daily-budget-note').textContent, 'No local daily cap. Review and approve each run.');
   await h.submit('task-form');
   assert.equal(h.calls.filter(item => item.path.endsWith('/prepare')).length, 0);
 });
@@ -361,7 +361,7 @@ test('wallet review shows visible read-only progress before preparation resolves
 
 test('a miner minimum above the local daily limit is explicit beside the form and in the workspace', async () => {
   const address = '5'.repeat(48);
-  const h = await harness({ credentialConfigured: false, injectedWeb3: {
+  const h = await harness({ credentialConfigured: false, dailyLimitFlop: '1', injectedWeb3: {
     talisman: { enable: async () => ({ accounts: { get: async () => [{ address }] }, signer: { signPayload: async () => assert.fail('No signature during review') } }) },
   }, walletRequest: async (action, body) => {
     if (action === 'walletConnect') return { connected: true, account: { address: body.address, source: body.source } };
@@ -525,4 +525,56 @@ test('an idle connected wallet can explicitly switch to another installed provid
   await h.click('wallet-connect'); assert.equal(enables, 2);
   assert.equal(h.calls.filter(item => item.path.endsWith('/walletConnect')).at(-1).body.source, 'polkadot-js');
   assert.equal(h.elements.get('wallet-connect').textContent, 'Connected'); h.app.dispose();
+});
+
+test('null or absent daily cap has no reset time or invented infinite amount', async () => {
+  for (const options of [{ dailyLimitFlop: null }, { omitDailyLimit: true }]) {
+    const h = await harness(options); const note = h.elements.get('daily-budget-note').textContent;
+    assert.equal(note, 'No local daily cap. Review and approve each run.');
+    assert.doesNotMatch(note, /1 FLOP|UTC|reset|Infinity|NaN|null|undefined/i);
+    h.elements.get('max-cost').value = '2'; await h.submit('task-form');
+    assert.equal(h.calls.filter(item => item.path.endsWith('/prepare')).length, 1);
+    assert.equal(h.elements.get('approval-actions').hidden, false);
+    assert.equal(h.calls.filter(item => item.path.endsWith('/run')).length, 0); h.app.dispose();
+  }
+  const finite = await harness({ dailyLimitFlop: '3.5' });
+  assert.equal(finite.elements.get('daily-budget-note').textContent, 'Daily total cap: 3.5 FLOP. Resets at 00:00 UTC.'); finite.app.dispose();
+});
+
+test('no daily cap still requires a positive finite per-run amount and truthful budget errors', async () => {
+  const h = await harness();
+  for (const amount of ['0', '-1', 'Infinity', 'NaN', '1.0000001']) {
+    h.elements.get('max-cost').value = amount; await h.submit('task-form');
+    assert.match(h.elements.get('task-feedback').textContent, /positive spending cap/);
+    assert.equal(h.elements.get('approval-actions').hidden, true);
+  }
+  assert.equal(h.calls.filter(item => item.path.endsWith('/prepare') || item.path.endsWith('/run')).length, 0); h.app.dispose();
+  for (const dailyLimitFlop of [null, '2']) {
+    const refused = await harness({ dailyLimitFlop, prepareError: 'BUDGET_INVALID' }); await refused.submit('task-form');
+    const copy = refused.elements.get('agent-message').textContent;
+    assert.match(copy, /positive amount.*six decimal places/);
+    if (dailyLimitFlop === null) assert.doesNotMatch(copy, /daily|UTC|Infinity/);
+    else assert.match(copy, /configured daily cap of 2 FLOP/);
+    refused.app.dispose();
+  }
+});
+
+test('wallet minimum above one FLOP is reported without an invented daily restriction', async () => {
+  const address = '5'.repeat(48);
+  const h = await harness({ injectedWeb3: {
+    talisman: { enable: async () => ({ accounts: { get: async () => [{ address }] }, signer: { signPayload: async () => assert.fail('No signing') } }) },
+  }, walletRequest: async (action, body) => {
+    if (action === 'walletConnect') return { connected: true, account: { address: body.address, source: body.source } };
+    if (action === 'walletPrepare') return new Response(JSON.stringify({ code: 'WALLET_ESCROW_TOO_LOW', minimumEscrowRaw: '1248759920605350000' }), { status: 409 });
+    assert.fail('No other wallet action');
+  } });
+  await h.click('funding-wallet'); await h.click('wallet-connect');
+  h.elements.get('wallet-model').value = model; h.elements.get('wallet-miner').value = '6'.repeat(48);
+  h.elements.get('wallet-endpoint').value = 'https://miner.example'; h.elements.get('wallet-fee').value = '0.01';
+  await h.submit('task-form');
+  const copy = h.elements.get('task-feedback').textContent;
+  assert.match(copy, /at least 1\.24875992060535 FLOP.*Chain fees are extra/);
+  assert.doesNotMatch(copy, /daily|cannot be used|Infinity/);
+  assert.equal(h.elements.get('max-cost').value, '0.01');
+  assert.equal(h.calls.filter(item => /walletRun|walletSign/.test(item.path)).length, 0); h.app.dispose();
 });

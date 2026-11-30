@@ -8,8 +8,8 @@ const hash = value => createHash('sha256').update(value).digest('hex');
 
 export class AgentService {
   #key = null;
-  constructor({ root, gateway = new AgentGateway(), walletAdapter, now = () => Date.now(), dailyLimitFlop = '1' } = {}) {
-    this.store = new AgentStore(root); this.gateway = gateway; this.now = now; this.dailyLimit = raw(dailyLimitFlop);
+  constructor({ root, gateway = new AgentGateway(), walletAdapter, now = () => Date.now(), dailyLimitFlop = null } = {}) {
+    this.store = new AgentStore(root); this.gateway = gateway; this.now = now; this.dailyLimit = dailyLimitFlop === null ? null : raw(dailyLimitFlop);
     this.dailyLimitFlop = dailyLimitFlop; this.controllers = new Map();
     this.wallet = new WalletService({ store: this.store, adapter: walletAdapter, now, dailyLimitFlop });
   }
@@ -34,10 +34,13 @@ export class AgentService {
   async prepare({ requestId, task, input, model, maxCostFlop }) {
     if (!this.#key) throw new Error('ACCESS_KEY_REQUIRED');
     if (!/^[0-9a-f]{8}-[0-9a-f-]{27}$/.test(requestId ?? '')) throw new Error('TASK_INVALID');
-    const amount = raw(maxCostFlop); if (amount <= 0n || amount > this.dailyLimit) throw new Error('BUDGET_INVALID');
+    const amount = raw(maxCostFlop); const gatewayAmount = Number(maxCostFlop);
+    // The gateway accepts a JSON number. It must retain the exact approved decimal value.
+    if (amount <= 0n || (this.dailyLimit !== null && amount > this.dailyLimit)
+      || raw(String(gatewayAmount)) !== amount) throw new Error('BUDGET_INVALID');
     const prompt = taskPrompt({ task, input, model });
     const body = { model, messages: [{ role: 'user', content: prompt }], max_tokens: 1024,
-      max_cost_flop: Number(maxCostFlop), max_wait_ms: 30000, stream: false };
+      max_cost_flop: gatewayAmount, max_wait_ms: 30000, stream: false };
     const draftHash = hash(JSON.stringify(body));
     return this.store.transaction(async () => {
       const runs = await this.store.list(); const old = runs.find(run => run.requestId === requestId);
@@ -70,9 +73,10 @@ export class AgentService {
           || value.genesisHash !== TESTNET_GENESIS) throw new Error('PREVIEW_CHANGED');
         if (!readiness.models.some(model => model.id === value.model)) throw new Error('MODEL_UNAVAILABLE');
         const runs = await this.store.list(); if (runs.some(pending)) throw new Error('CHECK_PENDING_PAYMENT');
-        const date = new Date(this.now()).toISOString().slice(0, 10);
-        const held = dailyHeld(runs, date);
-        if (held + raw(value.maxCostFlop) > this.dailyLimit) throw new Error('DAILY_BUDGET_REACHED');
+        if (this.dailyLimit !== null) {
+          const date = new Date(this.now()).toISOString().slice(0, 10);
+          if (dailyHeld(runs, date) + raw(value.maxCostFlop) > this.dailyLimit) throw new Error('DAILY_BUDGET_REACHED');
+        }
         value.status = 'SUBMITTING'; value.postCalls = 1; value.startedAt = new Date(this.now()).toISOString();
         await this.store.save(value); this.controllers.set(id, controller); return value;
       });

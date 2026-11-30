@@ -45,10 +45,12 @@ async function harness(options = {}) {
     async reconcile() { calls.reconcile++; return options.observation ?? { kind: 'UNKNOWN', settlementVerification: 'NOT_VERIFIED' }; },
   };
   const gateway = { async status() { return { ready: true, reason: 'READY', models: [{ id: 'fixture/model' }] }; } };
-  const service = new AgentService({ root, walletAdapter: adapter, gateway, now: () => now });
+  const service = new AgentService({ root, walletAdapter: adapter, gateway, now: () => now,
+    ...(Object.hasOwn(options, 'dailyLimitFlop') ? { dailyLimitFlop: options.dailyLimitFlop } : {}) });
   const wallet = service.wallet; await wallet.connect({ address, source: 'talisman' });
   return { root, calls, adapter, service, wallet, advance: ms => { now += ms; }, get plan() { return lastPlan; },
-    restart: () => new WalletService({ store: service.store, adapter, now: () => now }),
+    restart: () => new WalletService({ store: service.store, adapter, now: () => now,
+      ...(Object.hasOwn(options, 'dailyLimitFlop') ? { dailyLimitFlop: options.dailyLimitFlop } : {}) }),
     async cleanup() { for (const request of wallet.signatures.values()) { clearTimeout(request.timer); request.reject(new Error('Fixture cleanup')); } await later(); await rm(root, { recursive: true, force: true }); } };
 }
 async function approve(h, run) {
@@ -99,7 +101,7 @@ test('classification terminates on cycles and ignores getters, unknown strings a
 test('wrapped pre-sign refusal retains a public code and zero-side-effect journal without resetting its attempt', async () => {
   const cause = new Error('WALLET_ACCOUNT_NONCE_CHANGED');
   const wrapped = new Error('open submission outcome unknown PRIVATE_PATH PRIVATE_SEED', { cause }); wrapped.name = 'DirectSessionError';
-  const h = await harness({ executeError: wrapped });
+  const h = await harness({ executeError: wrapped, dailyLimitFlop: '1' });
   try {
     const run = await h.wallet.prepare(draft()); await h.wallet.run({ id: run.id, approvalHash: run.approvalHash });
     const refused = await until(() => h.wallet.progress({ id: run.id }), value => value.status === 'REJECTED');
@@ -149,6 +151,45 @@ test('wallet exact approval journals before one signer, one chain submission and
     assert.deepEqual(completed.journal.map(item => item.kind), ['wallet-sign', 'chain-submit', ...Array(5).fill('miner-post')]);
     await assert.rejects(h.wallet.run({ id: run.id, approvalHash: run.approvalHash }), /RUN_ALREADY_ATTEMPTED/);
     assert.doesNotMatch(JSON.stringify(completed), /sessionSeed|privateClaim|agentReceiptSig/);
+  } finally { await h.cleanup(); }
+});
+
+test('uncapped default allows multiple separately approved wallet sessions above one FLOP without changing old records', async () => {
+  const h = await harness();
+  try {
+    assert.equal((await h.service.status()).dailyLimitFlop, null);
+    const first = await h.wallet.prepare(draft({ maxCostFlop: '3.5', feeAllowanceFlop: '0.1' }));
+    assert.equal(h.calls.signature + h.calls.chain + h.calls.post, 0);
+    await approve(h, first);
+    const firstBytes = JSON.stringify(await h.service.store.read(first.id));
+    const second = await h.wallet.prepare(draft({ maxCostFlop: '7', feeAllowanceFlop: '0.1' }));
+    assert.equal(h.calls.signature, 1); assert.equal(second.status, 'PREPARED');
+    await approve(h, second);
+    assert.equal(h.calls.signature, 2); assert.equal(h.calls.chain, 2); assert.equal(h.calls.post, 10);
+    assert.equal(JSON.stringify(await h.service.store.read(first.id)), firstBytes);
+    await assert.rejects(h.wallet.run({ id: first.id, approvalHash: first.approvalHash }), /RUN_ALREADY_ATTEMPTED/);
+    const restarted = h.restart(); await restarted.connect({ address, source: 'talisman' });
+    const third = await restarted.prepare(draft({ maxCostFlop: '2' }));
+    assert.equal(third.status, 'PREPARED'); assert.equal(h.calls.signature, 2);
+    await restarted.cancel({ id: third.id });
+  } finally { await h.cleanup(); }
+});
+
+test('a prior refused 0.91-FLOP allowance does not block an explicit new preview when the daily cap is absent', async () => {
+  const options = { executeError: new Error('WALLET_FINALITY_STALE') };
+  const h = await harness(options);
+  try {
+    const first = await h.wallet.prepare(draft({ maxCostFlop: '0.9', feeAllowanceFlop: '0.01' }));
+    await h.wallet.run({ id: first.id, approvalHash: first.approvalHash });
+    await until(() => h.wallet.progress({ id: first.id }), value => value.status === 'REJECTED');
+    await until(async () => h.wallet.handles.size, size => size === 0);
+    const original = JSON.stringify(await h.service.store.read(first.id));
+    delete options.executeError;
+    const next = await h.wallet.prepare(draft({ maxCostFlop: '0.9', feeAllowanceFlop: '0.01' }));
+    assert.equal(next.status, 'PREPARED'); assert.equal(h.calls.signature + h.calls.chain + h.calls.post, 0);
+    await approve(h, next);
+    assert.equal(h.calls.signature, 1); assert.equal(h.calls.chain, 1);
+    assert.equal(JSON.stringify(await h.service.store.read(first.id)), original);
   } finally { await h.cleanup(); }
 });
 
@@ -250,8 +291,8 @@ test('arbitrary custody fields and private endpoints are refused without prepari
   } finally { await h.cleanup(); }
 });
 
-test('daily budget includes wallet escrow and fee allowance when switching to gateway mode', async () => {
-  const h = await harness();
+test('an explicitly configured daily budget includes wallet escrow and fees when switching to gateway mode', async () => {
+  const h = await harness({ dailyLimitFlop: '1' });
   try {
     const run = await h.wallet.prepare(draft({ maxCostFlop: '0.9', feeAllowanceFlop: '0.1' })); await approve(h, run);
     h.service.configure({ apiKey: 'fixture-only-key' });

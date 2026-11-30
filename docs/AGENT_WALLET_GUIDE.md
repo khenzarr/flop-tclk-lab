@@ -48,7 +48,7 @@ Open **http://127.0.0.1:8787/agent** in the browser with your wallet extension. 
 
 **Understand the amount:** cooperative settlement pays the **full escrow**, including the protocol burn. It is not a metered maximum with unused capacity automatically refunded. Chain fees are additional. The fee allowance is checked against estimates before signing and again before submission; it is **not an on-chain maximum fee guarantee**.
 
-The miner's force-open minimum can exceed the default amount. BLACKBOX will refuse an insufficient escrow; it will not raise your amount automatically. The shared local daily cap is **1 test FLOP** and includes wallet fee allowances.
+The miner's force-open minimum can exceed the default amount. BLACKBOX will refuse an insufficient escrow; it will not raise your amount automatically. There is **no local daily spending cap**. Every session still needs your chosen escrow, fee allowance, explicit approval and wallet signature. The miner's minimum and your available balance still apply.
 
 ## 4. Review before signing
 

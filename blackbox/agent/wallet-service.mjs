@@ -77,8 +77,8 @@ export function walletView(run) {
 }
 
 export class WalletService {
-  constructor({ store, adapter, now = () => Date.now(), dailyLimitFlop = '1', signingTimeoutMs = 120000 } = {}) {
-    this.store = store; this.adapter = adapter; this.now = now; this.limit = flopRaw(dailyLimitFlop);
+  constructor({ store, adapter, now = () => Date.now(), dailyLimitFlop = null, signingTimeoutMs = 120000 } = {}) {
+    this.store = store; this.adapter = adapter; this.now = now; this.limit = dailyLimitFlop === null ? null : flopRaw(dailyLimitFlop);
     this.signingTimeoutMs = signingTimeoutMs; this.selected = null; this.connectionGeneration = 0; this.handles = new Map(); this.signatures = new Map();
   }
   async sdk() {
@@ -112,7 +112,7 @@ export class WalletService {
     if (!/^[0-9a-f]{8}-[0-9a-f-]{27}$/.test(body.requestId ?? '') || typeof body.miner !== 'string' || body.miner.length > 80) throw new Error('WALLET_REQUEST_INVALID');
     const endpoint = normalizeMinerEndpoint(body.endpoint); const prompt = taskPrompt(body);
     const escrow = flopRaw(body.maxCostFlop); const fees = flopRaw(body.feeAllowanceFlop);
-    if (escrow <= 0n || fees <= 0n || escrow + fees > this.limit) throw new Error('BUDGET_INVALID');
+    if (escrow <= 0n || fees <= 0n || (this.limit !== null && escrow + fees > this.limit)) throw new Error('BUDGET_INVALID');
     const selected = structuredClone(this.selected);
     const draft = { agentAddress: selected.address, address: selected.address, miner: body.miner, endpoint,
       model: body.model, prompt, maxCostRaw: escrow.toString(), maxFeeRaw: fees.toString() };
@@ -182,8 +182,10 @@ export class WalletService {
         run.status = 'CANCELED'; run.errorCode = 'WALLET_PREVIEW_EXPIRED'; return;
       }
       const runs = await this.store.list(); if (runs.some(pendingSpend)) throw new Error('CHECK_PENDING_PAYMENT');
-      const date = new Date(this.now()).toISOString().slice(0, 10);
-      if (dailyHeld(runs, date) + flopRaw(run.maxCostFlop) + flopRaw(run.feeAllowanceFlop) > this.limit) throw new Error('DAILY_BUDGET_REACHED');
+      if (this.limit !== null) {
+        const date = new Date(this.now()).toISOString().slice(0, 10);
+        if (dailyHeld(runs, date) + flopRaw(run.maxCostFlop) + flopRaw(run.feeAllowanceFlop) > this.limit) throw new Error('DAILY_BUDGET_REACHED');
+      }
       run.walletAttempted = true; run.status = 'WALLET_RUNNING'; run.startedAt = new Date(this.now()).toISOString();
     });
     if (result.status !== 'WALLET_RUNNING') { await dispose(handle); this.handles.delete(body.id); return walletView(result); }
