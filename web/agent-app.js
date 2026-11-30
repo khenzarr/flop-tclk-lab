@@ -173,7 +173,7 @@ export function createAgentApp({ document, location, history, sessionStorage, fe
       }
       else if (type === 'run') {
         upsertRun(value);
-        if (!state.preparing && (!state.shownRun || state.shownRun.id === value.id)) renderRun(value, { approve: state.prepared?.id === value.id });
+        if (!state.preparing && state.shownRun?.id === value.id) renderRun(value, { approve: state.prepared?.id === value.id });
       }
     } });
   function isSession(value) { return value && /^[A-Za-z0-9_-]{40,64}$/.test(value.token ?? '') && Number.isFinite(Date.parse(value.expiresAt)) && now() < Date.parse(value.expiresAt); }

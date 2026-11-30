@@ -698,7 +698,11 @@ test('background wallet progress leaves a new review and the selected run in vie
     h = await harness({ injectedWeb3: { talisman: { enable: async () => ({ accounts: { get: async () => [{ address }] }, signer: { signPayload: async () => assert.fail('No pending signatures') } }) } },
       walletRequest: async (action, body) => {
         if (action === 'walletConnect') return { connected: true, account: { address, source: body.source } };
-        if (action === 'walletPrepare') return ++prepared === 1 ? one : new Promise(resolve => { release = resolve; });
+        if (action === 'walletPrepare') {
+          if (++prepared === 1) return one;
+          return prepared === 2 ? new Promise(resolve => { release = resolve; })
+            : new Response(JSON.stringify({ code: 'WALLET_MINER_NOT_READY' }), { status: 409 });
+        }
         if (action === 'walletRun' || action === 'walletProgress') return { ...(body.id === one.id ? one : two), status: 'WALLET_RUNNING' };
         assert.fail(`Unexpected ${action}`);
       } });
@@ -713,5 +717,8 @@ test('background wallet progress leaves a new review and the selected run in vie
     const facts = h.elements.get('record-facts').children.flatMap(row => row.children.map(node => node.textContent)).join(' ');
     assert.match(facts, /second-run/); assert.doesNotMatch(facts, /first-run/);
     assert.equal(h.calls.filter(item => item.path.endsWith('/walletRun')).length, 2);
+    await h.submit('task-form'); await tickOld();
+    assert.equal(h.elements.get('result-title').textContent, 'Review needs attention.');
+    assert.match(h.elements.get('run-explanation').textContent, /miner endpoint is unreachable/);
   } finally { h?.app.dispose(); globalThis.setTimeout = realSet; globalThis.clearTimeout = realClear; }
 });
