@@ -163,7 +163,7 @@ export class WalletSdkAdapter {
       rawFetch = this.minerFetch(draft.endpoint, { allowPost: true });
       const options = { api, signer: { address: agentAddress, signer: { signPayload: () => { throw fail('WALLET_UNAPPROVED_SIGN'); } } },
         miner, endpoint: draft.endpoint, model: draft.model, prompt: draft.prompt,
-        maxFlop: BigInt(draft.maxCostRaw), maxTokens: 1024, maxDurationSeconds: 1200, via: 'force',
+        maxFlop: BigInt(draft.maxCostRaw), maxTokens: 700, maxDurationSeconds: 1200, via: 'force',
         onPrepared: async value => {
           const view = await finalized(api, sdk); const args = forceArgs(value, sdk);
           // Refuse before presenting approval when this RPC cannot anchor a safe mortal spend.

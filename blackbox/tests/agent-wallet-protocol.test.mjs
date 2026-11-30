@@ -140,6 +140,7 @@ function protocolHarness({ corruptReceipt = false } = {}) {
       generatedReceipt = await host.serveTurn({ infer: async input => {
         const envelope = cc.decodeChatTurnEnvelope(input);
         assert.equal(envelope.model, identity.requestedSlug);
+        assert.equal(envelope.max_tokens, 700, 'the authenticated /session/turn payload reaches the miner below its 1000-token guidance');
         assert.deepEqual(envelope.messages, [{ role: 'user', content: 'A synthetic public task.' }]);
         return { output: new TextEncoder().encode(reply), promptTokens: 2n, generatedTokens: 2n,
           finishReason: 'stop', modelIdentity: identity };
