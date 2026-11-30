@@ -53,6 +53,36 @@ function flopFromRaw(value) {
   return `${digits.slice(0, -18)}${fraction ? `.${fraction}` : ''}`;
 }
 
+// Decorative only: pointer movement never starts work or changes execution state.
+export function bindAgentMotion({ scene, motionPreference, requestFrame, cancelFrame }) {
+  if (!scene || !motionPreference || !requestFrame || !cancelFrame) return () => {};
+  let pending = null; let x = 0; let y = 0;
+  const paint = () => {
+    pending = null;
+    scene.style.setProperty('--scene-x', x.toFixed(3));
+    scene.style.setProperty('--scene-y', y.toFixed(3));
+  };
+  const reset = () => {
+    if (pending !== null) cancelFrame(pending);
+    pending = null; x = 0; y = 0; paint();
+  };
+  const move = event => {
+    if (motionPreference.matches || event.pointerType === 'touch') return;
+    const bounds = scene.getBoundingClientRect();
+    if (!bounds.width || !bounds.height) return;
+    x = Math.max(-1, Math.min(1, ((event.clientX - bounds.left) / bounds.width - 0.5) * 2));
+    y = Math.max(-1, Math.min(1, ((event.clientY - bounds.top) / bounds.height - 0.5) * 2));
+    if (pending === null) pending = requestFrame(paint);
+  };
+  scene.addEventListener('pointermove', move, { passive: true });
+  scene.addEventListener('pointerleave', reset);
+  motionPreference.addEventListener?.('change', reset);
+  return () => {
+    reset(); scene.removeEventListener('pointermove', move); scene.removeEventListener('pointerleave', reset);
+    motionPreference.removeEventListener?.('change', reset);
+  };
+}
+
 export function createAgentApp({ document, location, history, sessionStorage, fetch, crypto, now = () => Date.now() }) {
   const byId = id => document.getElementById(id);
   const state = { session: null, task: 'custom', remote: null, prepared: null, draft: null, shownRun: null, busy: false, activeId: null, runs: [] };
@@ -99,6 +129,19 @@ export function createAgentApp({ document, location, history, sessionStorage, fe
     byId('refresh-status').disabled = !state.session;
   }
 
+  function renderStage() {
+    const status = state.shownRun?.status;
+    const stage = status === 'SUBMITTING' ? 'running' : status === 'UNKNOWN' ? 'unknown'
+      : ['OUTPUT_RECEIVED', 'PAYMENT_REPORTED'].includes(status) ? 'result'
+        : status === 'PREPARED' && state.prepared?.id === state.shownRun.id ? 'review' : 'idle';
+    if (document.body) document.body.dataset.agentStage = stage;
+  }
+
+  function scrollToResult() {
+    const reducedMotion = document.defaultView?.matchMedia?.('(prefers-reduced-motion: reduce)');
+    byId('result-title').scrollIntoView?.({ behavior: reducedMotion?.matches ? 'instant' : 'smooth', block: 'center' });
+  }
+
   function renderConnection() {
     const value = state.remote; const credential = value?.credentialConfigured === true; const ready = value?.gateway?.ready === true; const frozen = value?.spendingFrozen === true;
     byId('connection-dot').dataset.ready = String(Boolean(state.session && credential && ready && !frozen));
@@ -136,6 +179,7 @@ export function createAgentApp({ document, location, history, sessionStorage, fe
   }
   function renderRun(run, { approve = false } = {}) {
     state.shownRun = run;
+    renderStage();
     const [label, explanation] = STATUS_COPY[run.status] ?? ['Status unverified', 'Check the run record. It will not be retried automatically.'];
     byId('result-empty').hidden = true; byId('run-preview').hidden = false;
     byId('result-title').textContent = run.status === 'PREPARED' ? 'One final check.' : run.status === 'OUTPUT_RECEIVED' ? 'Your response is ready.' : label;
@@ -162,7 +206,11 @@ export function createAgentApp({ document, location, history, sessionStorage, fe
       const button = make('button', undefined, 'agent-history-item'); button.type = 'button';
       const copy = make('div'); copy.append(make('strong', TASKS[run.task]?.title ?? 'Task'), make('small', `${run.model ?? 'Model'} · ${run.createdAt ?? ''}`));
       button.append(copy, make('span', STATUS_COPY[run.status]?.[0] ?? 'Status unknown'));
-      button.addEventListener('click', () => { if (state.busy) return; renderRun(run, { approve: run.id === state.prepared?.id }); byId('result-title').scrollIntoView?.({ behavior: 'smooth', block: 'center' }); });
+      button.addEventListener('click', () => {
+        if (state.busy) return;
+        renderRun(run, { approve: run.id === state.prepared?.id });
+        scrollToResult();
+      });
       list.append(button);
     }
   }
@@ -177,7 +225,7 @@ export function createAgentApp({ document, location, history, sessionStorage, fe
   function dirtyPreview() {
     if (state.prepared && state.draft && JSON.stringify(currentDraft()) !== JSON.stringify(state.draft)) {
       state.prepared = null; byId('approval-actions').hidden = true;
-      message('The task changed. Review the updated content to continue.'); updateControls();
+      message('The task changed. Review the updated content to continue.'); renderStage(); updateControls();
     }
   }
   function selectTask(task) {
@@ -188,6 +236,7 @@ export function createAgentApp({ document, location, history, sessionStorage, fe
   }
 
   async function start() {
+    renderStage();
     byId('pairing-file').addEventListener('change', async () => {
       if (state.session) return;
       const field = byId('pairing-file'); const file = field.files?.[0]; field.value = '';
@@ -224,7 +273,7 @@ export function createAgentApp({ document, location, history, sessionStorage, fe
       try {
         const run = await request('prepare', { requestId: crypto.randomUUID(), ...draft });
         state.prepared = run; state.draft = draft; upsertRun(run); renderRun(run, { approve: true });
-        byId('agent-message').hidden = true; byId('result-title').scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+        byId('agent-message').hidden = true; scrollToResult();
       } catch (error) { safeError(error); }
       finally { state.busy = false; updateControls(); }
     });
@@ -243,7 +292,7 @@ export function createAgentApp({ document, location, history, sessionStorage, fe
       }
       finally { state.busy = false; state.activeId = null; updateControls(); }
     });
-    byId('edit-task').addEventListener('click', () => { if (state.busy) return; state.prepared = null; byId('approval-actions').hidden = true; updateControls(); byId('task-input').focus(); });
+    byId('edit-task').addEventListener('click', () => { if (state.busy) return; state.prepared = null; byId('approval-actions').hidden = true; renderStage(); updateControls(); byId('task-input').focus(); });
     byId('stop-run').addEventListener('click', async () => {
       if (!state.activeId) return;
       byId('stop-run').disabled = true;
@@ -265,6 +314,11 @@ export function createAgentApp({ document, location, history, sessionStorage, fe
 }
 
 if (typeof document !== 'undefined') {
+  try {
+    bindAgentMotion({ scene: document.getElementById('agent-scene'),
+      motionPreference: globalThis.matchMedia?.('(prefers-reduced-motion: reduce)'),
+      requestFrame: globalThis.requestAnimationFrame?.bind(globalThis), cancelFrame: globalThis.cancelAnimationFrame?.bind(globalThis) });
+  } catch { /* Decorative motion cannot block the local workflow. */ }
   const startupFailure = () => {
     const title = document.getElementById('connection-title'); const copy = document.getElementById('connection-copy');
     if (title) title.textContent = 'Agent could not start';

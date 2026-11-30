@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
-import { createAgentApp } from '../agent-app.js';
+import { bindAgentMotion, createAgentApp } from '../agent-app.js';
 
 const markup = await readFile(new URL('../agent.html', import.meta.url), 'utf8');
 const token = 't'.repeat(43);
@@ -18,10 +18,12 @@ function element(tag = 'div') {
 }
 const submitEvent = () => ({ preventDefault() {} });
 
-async function harness({ paired = true, credentialConfigured = true, runResponse, configureResponse, initialRuns = [], spendingFrozen = false, prepareError, statusError, savedSession, hash } = {}) {
+async function harness({ paired = true, credentialConfigured = true, runResponse, configureResponse, initialRuns = [], spendingFrozen = false, prepareError, statusError, savedSession, hash, reducedMotion = false } = {}) {
   const elements = new Map(Array.from(markup.matchAll(/id="([^"]+)"/g), ([, id]) => [id, element()]));
   const presets = ['custom', 'release-summary', 'explain-log'].map(task => { const node = element('button'); node.dataset.task = task; return node; });
-  const document = { getElementById: id => elements.get(id), createElement: tag => element(tag), querySelectorAll: selector => selector === '[data-task]' ? presets : [] };
+  const body = element('body'); const scrolls = [];
+  elements.get('result-title').scrollIntoView = value => scrolls.push(value);
+  const document = { body, defaultView: { matchMedia: () => ({ matches: reducedMotion }) }, getElementById: id => elements.get(id), createElement: tag => element(tag), querySelectorAll: selector => selector === '[data-task]' ? presets : [] };
   const values = new Map(); const sessionStorage = { getItem: name => values.get(name) ?? null, setItem: (name, value) => values.set(name, value), removeItem: name => values.delete(name) };
   if (savedSession) values.set('blackbox-agent-session', JSON.stringify(savedSession));
   const location = { protocol: 'http:', hostname: '127.0.0.1', port: '8787', pathname: '/agent', hash: hash ?? (paired ? `#token=${token}&expiresAt=${encodeURIComponent(expiresAt)}` : '') };
@@ -44,7 +46,7 @@ async function harness({ paired = true, credentialConfigured = true, runResponse
   elements.get('max-cost').value = '0.01'; elements.get('task-input').value = baseRun.input;
   const app = createAgentApp({ document, location, history, sessionStorage, fetch: request, crypto: { randomUUID: () => 'fixture-idempotency-key' } });
   await app.start();
-  return { app, elements, presets, values, calls, replaced, submit: id => elements.get(id).listeners.submit(submitEvent()), click: id => elements.get(id).listeners.click() };
+  return { app, body, scrolls, elements, presets, values, calls, replaced, submit: id => elements.get(id).listeners.submit(submitEvent()), click: id => elements.get(id).listeners.click() };
 }
 
 test('local Runner consumes its launch capability and requires authentication without any automatic inference', async () => {
@@ -193,4 +195,50 @@ test('English input counts use comma thousands separators', async () => {
   h.elements.get('task-input').value = 'x'.repeat(1200);
   h.elements.get('task-input').listeners.input();
   assert.equal(h.elements.get('input-count').textContent, '1,200 / 12,000');
+});
+
+test('visual stages follow the real approval and result without starting extra work', async () => {
+  let finish;
+  const h = await harness({ reducedMotion: true, runResponse: async () => new Promise(resolve => { finish = resolve; }) });
+  assert.equal(h.body.dataset.agentStage, 'idle');
+  await h.submit('task-form');
+  assert.equal(h.body.dataset.agentStage, 'review');
+  assert.equal(h.scrolls.at(-1).behavior, 'instant');
+  await h.click('edit-task');
+  assert.equal(h.body.dataset.agentStage, 'idle');
+  await h.submit('task-form');
+  const running = h.click('confirm-run');
+  assert.equal(h.body.dataset.agentStage, 'running');
+  finish({ ok: true, status: 200, json: async () => ({ ...baseRun, status: 'OUTPUT_RECEIVED', output: 'Fixture only.' }) });
+  await running;
+  assert.equal(h.body.dataset.agentStage, 'result');
+  assert.equal(h.calls.filter(call => call.path.endsWith('/run')).length, 1);
+  const unknown = await harness({ runResponse: async () => { throw new Error('fixture lost response'); } });
+  await unknown.submit('task-form'); await unknown.click('confirm-run');
+  assert.equal(unknown.body.dataset.agentStage, 'unknown');
+  assert.equal(unknown.calls.filter(call => call.path.endsWith('/run')).length, 1);
+});
+
+test('decorative pointer motion batches frames and stops immediately for reduced motion', () => {
+  const listeners = new Map(); const properties = new Map(); const frames = new Map(); let next = 0; let preferenceChange;
+  const scene = { style: { setProperty: (name, value) => properties.set(name, value) },
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 200, height: 100 }),
+    addEventListener: (name, fn) => listeners.set(name, fn), removeEventListener: name => listeners.delete(name) };
+  const preference = { matches: false, addEventListener: (_name, fn) => { preferenceChange = fn; }, removeEventListener: () => { preferenceChange = null; } };
+  const dispose = bindAgentMotion({ scene, motionPreference: preference,
+    requestFrame: fn => { frames.set(++next, fn); return next; }, cancelFrame: id => frames.delete(id) });
+  listeners.get('pointermove')({ clientX: 100, clientY: 50, pointerType: 'mouse' });
+  listeners.get('pointermove')({ clientX: 200, clientY: 0, pointerType: 'mouse' });
+  assert.equal(frames.size, 1);
+  const [id, paint] = [...frames][0]; frames.delete(id); paint();
+  assert.equal(properties.get('--scene-x'), '1.000'); assert.equal(properties.get('--scene-y'), '-1.000');
+  listeners.get('pointermove')({ clientX: 300, clientY: -100, pointerType: 'mouse' });
+  preference.matches = true; preferenceChange();
+  assert.equal(frames.size, 0); assert.equal(properties.get('--scene-x'), '0.000');
+  listeners.get('pointermove')({ clientX: 200, clientY: 0, pointerType: 'mouse' });
+  assert.equal(frames.size, 0);
+  preference.matches = false;
+  listeners.get('pointermove')({ clientX: 200, clientY: 0, pointerType: 'touch' });
+  assert.equal(frames.size, 0);
+  dispose(); assert.equal(listeners.size, 0); assert.equal(preferenceChange, null);
 });

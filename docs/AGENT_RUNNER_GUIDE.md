@@ -32,6 +32,8 @@ If you already have this checkout, keep your existing work safe and select `code
 
 On Windows you can instead double-click `Agent.cmd`. It installs locked dependencies if missing and opens `http://127.0.0.1:8787/agent`. Keep its console open. The local launcher authorizes this page automatically. Only if that handoff fails, select the connection file shown by the launcher. That file is local connector authorization, not a DID, wallet or gateway key.
 
+The interface follows your system's **Reduce motion** preference. Decorative orbit and pointer effects do not represent network activity. Task review and confirmation remain separate actions, and all controls work with a keyboard.
+
 ## 3. Add the gateway key
 
 1. In **Connect FLOP access**, enter your Testnet gateway API key and choose **Connect**.
