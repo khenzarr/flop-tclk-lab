@@ -415,6 +415,7 @@ export function createAgentApp({ document, location, history, sessionStorage, fe
     byId('approval-actions').hidden = run.status !== 'PREPARED' || !approve;
     byId('wallet-cancel-preview').hidden = run.funding !== 'wallet' || !['PREPARED', 'WALLET_PREPARING'].includes(run.status);
     byId('active-actions').hidden = run.status !== 'SUBMITTING' && !(run.funding === 'wallet' && ['WALLET_RUNNING', 'WALLET_SIGNING'].includes(run.status));
+    byId('run-wait-label').textContent = verifiedWalletOutput ? 'Waiting for payment finality' : 'Waiting for response';
     byId('run-output').hidden = typeof run.output !== 'string' || !run.output;
     byId('output-text').textContent = typeof run.output === 'string' ? run.output : '';
     byId('receipt-note').hidden = !['OUTPUT_RECEIVED', 'UNKNOWN', 'CANCELED', 'PAYMENT_REPORTED'].includes(run.status);

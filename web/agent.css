@@ -172,7 +172,7 @@
 .agent-active-actions { margin: 22px 0; padding: 18px 0; border-block: 1px solid #465137; display: flex; flex-wrap: wrap; align-items: center; gap: 14px; justify-content: space-between; }
 .agent-active-actions > p { flex-basis: 100%; margin: 0; }
 .agent-working { display: flex; align-items: center; gap: 9px; color: var(--amber-soft); font-size: .875rem; }
-.agent-working > span { width: 7px; height: 7px; background: var(--amber); border-radius: 50%; animation: agent-pulse 1.3s infinite; }
+.agent-working > span[aria-hidden="true"] { width: 7px; height: 7px; background: var(--amber); border-radius: 50%; animation: agent-pulse 1.3s infinite; }
 .agent-output { animation: agent-enter .35s var(--agent-ease); }
 .agent-output h3 { font-size: .9375rem; font-weight: 550; margin: 24px 0 12px; }
 .agent-receipt-note { color: #bac5aa; border-left: 2px solid #aa8a47; padding: 4px 0 4px 14px; font-size: .875rem; line-height: 1.7; margin: 20px 0; }

@@ -117,7 +117,7 @@
           <details class="agent-prompt-detail"><summary>Exact content to send</summary><pre id="run-prompt"></pre></details>
           <div id="approval-actions" class="agent-approval-actions" hidden><button id="confirm-run" class="button button-primary agent-wide" type="button">Confirm and run</button><button id="edit-task" class="agent-text-button" type="button">Edit task</button></div>
           <button id="wallet-cancel-preview" class="agent-text-button" type="button" hidden>Cancel unsigned wallet preview</button>
-          <div id="active-actions" class="agent-active-actions" hidden><span class="agent-working"><span aria-hidden="true"></span> Waiting for response</span><button id="stop-run" class="agent-text-button" type="button">Stop waiting</button><p class="agent-help">Stopping local waiting does not undo submitted work or refund a payment.</p></div>
+          <div id="active-actions" class="agent-active-actions" hidden><span class="agent-working"><span aria-hidden="true"></span> <span id="run-wait-label">Waiting for response</span></span><button id="stop-run" class="agent-text-button" type="button">Stop waiting</button><p class="agent-help">Stopping local waiting does not undo submitted work or refund a payment.</p></div>
           <div id="run-output" class="agent-output" hidden><h3>Model response</h3><pre id="output-text"></pre></div>
           <p id="receipt-note" class="agent-receipt-note" hidden></p>
           <button id="reconcile-run" class="button button-quiet agent-wide" type="button" hidden>Check status</button>
