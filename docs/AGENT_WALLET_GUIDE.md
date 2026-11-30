@@ -94,6 +94,9 @@ For an unresolved wallet record, **Check status** can show the observed channel 
 | Problem | Next step |
 | --- | --- |
 | No supported extension detected | Open the local address in the browser where the extension is installed, then reload. |
+| Wallet extension authorization did not complete | Open the wallet from the same browser's toolbar, unlock it and check account access for `127.0.0.1`, then reconnect. If no permission window appears, check the extension itself; this message does not establish why authorization failed. |
+| Wallet account list could not be read | Extension authorization returned, but account enumeration failed. Check the native SS58 accounts shared with the local app, then reconnect. |
+| Local Agent could not finish reading the shared account | Account enumeration succeeded. Check the launcher/local connection and retry the account read; a wallet reinstall is not implied. |
 | No account appears | Share a native SS58 Testnet account with the app in the extension. An EVM-only account is insufficient. |
 | Miner unavailable or not ready | Confirm its public root endpoint, model and active calibration with the operator. No escrow is opened during this check. |
 | Miner acknowledgement deadline elapsed | The miner did not accept the force-open before its deadline, so no inference request was sent. Open the original record and use **Check status**; the Runner does not send an automatic refund. |

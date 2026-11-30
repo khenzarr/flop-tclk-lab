@@ -79,6 +79,10 @@ const ERROR_COPY = Object.freeze({
   WALLET_PROVIDER_UNSUPPORTED: 'This extension does not provide the supported transaction signer.',
   WALLET_ACCOUNT_REQUIRED: 'Choose a dedicated FLOP Testnet account from your wallet.',
   WALLET_CONNECTION_REFUSED: 'Wallet connection was refused or unavailable. No signing or spending was started.',
+  WALLET_AUTHORIZATION_UNAVAILABLE: 'Wallet extension authorization did not complete. Open the extension from this browser\'s toolbar, unlock it and check account access for 127.0.0.1, then choose Connect wallet again. No signing or spending was started.',
+  WALLET_ACCOUNTS_UNAVAILABLE: 'The wallet extension was authorized, but its account list could not be read. Open the extension and check which native SS58 accounts are shared with 127.0.0.1, then reconnect. No signing or spending was started.',
+  WALLET_ACCOUNT_READ_UNAVAILABLE: 'The wallet shared an account, but the local Agent could not finish reading it. Check the local connection and retry. No signing or spending was started.',
+  AGENT_RESPONSE_INVALID: 'The local Agent returned an unreadable response. Check the launcher and reconnect.',
   WALLET_NOT_CONNECTED: 'Connect your FLOP Testnet account first.',
   WALLET_BUSY: 'A wallet connection or signature prompt is in progress. Finish that interaction, then try again.',
   WALLET_APPROVAL_CHANGED: 'The wallet session differs from its approved preview. Review it again; nothing new was authorized.',
@@ -199,6 +203,7 @@ export function createAgentApp({ document, location, history, sessionStorage, fe
         const banner = byId('agent-message');
         if (value.account?.address && banner.dataset.errorScope === 'wallet-connection'
           && ['WALLET_BUSY', 'WALLET_CONNECTION_REFUSED', 'WALLET_PROVIDER_REQUIRED', 'WALLET_EXTENSION_REQUIRED', 'WALLET_ACCOUNT_REQUIRED',
+            'WALLET_AUTHORIZATION_UNAVAILABLE', 'WALLET_ACCOUNTS_UNAVAILABLE', 'WALLET_ACCOUNT_READ_UNAVAILABLE',
             'WALLET_NETWORK_UNAVAILABLE', 'WALLET_READ_TIMEOUT', 'WALLET_NETWORK_REFUSED', 'WALLET_RUNTIME_UNSUPPORTED', 'WALLET_ACCOUNT_INVALID'].includes(banner.dataset.errorCode)) banner.hidden = true;
         renderWallet();
       }
@@ -227,7 +232,7 @@ export function createAgentApp({ document, location, history, sessionStorage, fe
     const response = await fetch(`/agent/api/${action}`, { method: 'POST', credentials: 'omit', redirect: 'error', cache: 'no-store',
       ...(action === 'status' ? { signal: AbortSignal.timeout(15000) } : {}),
       headers: { Authorization: `Bearer ${state.session.token}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-    let value; try { value = await response.json(); } catch { throw new Error('AGENT_RESPONSE_INVALID'); }
+    let value; try { value = await response.json(); } catch { throw Object.assign(new Error(), { code: 'AGENT_RESPONSE_INVALID' }); }
     if (!response.ok) {
       const code = value.code ?? value.error;
       if (response.status === 401) { sessionStorage.removeItem(SESSION_KEY); state.session = null; }

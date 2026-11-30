@@ -57,16 +57,69 @@ test('wallet connect reads only public accounts and never starts a run or signat
 });
 
 test('known account-read failures survive wallet connection without exposing private diagnostics', async () => {
-  for (const code of ['WALLET_NETWORK_UNAVAILABLE', 'WALLET_READ_TIMEOUT', 'WALLET_RUNTIME_UNSUPPORTED', 'WALLET_BUSY', 'PRIVATE_UNKNOWN_CODE']) {
+  for (const code of ['WALLET_NETWORK_UNAVAILABLE', 'WALLET_READ_TIMEOUT', 'WALLET_RUNTIME_UNSUPPORTED', 'WALLET_BUSY',
+    'PAIRING_EXPIRED', 'AGENT_SESSION_REQUIRED', 'AGENT_RESPONSE_INVALID', 'PRIVATE_UNKNOWN_CODE']) {
     const h = await harness({ connectError: Object.assign(new Error('PRIVATE_RPC_TOKEN /private/path'), { code }) });
     try {
-      const expected = code === 'PRIVATE_UNKNOWN_CODE' ? 'WALLET_CONNECTION_REFUSED' : code;
+      const expected = code === 'PRIVATE_UNKNOWN_CODE' ? 'WALLET_ACCOUNT_READ_UNAVAILABLE' : code;
       await assert.rejects(h.controller.connect('polkadot-js'), { code: expected });
       assert.equal(h.errors.at(-1).code, expected); assert.doesNotMatch(h.errors.at(-1).message, /PRIVATE_|private\/path/);
       assert.equal(h.controller.view().connected, false); assert.equal(h.controller.view().account, null);
       assert.equal(h.signatures.length, 0); assert.equal(h.frames.size, 0);
       assert.deepEqual(h.calls.map(item => item.action), ['walletConnect']);
     } finally { h.controller.dispose(); }
+  }
+});
+
+test('wallet connection identifies the failed stage without leaking extension details or starting work', async () => {
+  const sentinel = 'PRIVATE_EXTENSION_TOKEN /private/wallet/path';
+  for (const [stage, expected] of [
+    ['authorize', 'WALLET_AUTHORIZATION_UNAVAILABLE'],
+    ['accounts', 'WALLET_ACCOUNTS_UNAVAILABLE'],
+    ['malformed-accounts', 'WALLET_ACCOUNTS_UNAVAILABLE'],
+    ['empty-accounts', 'WALLET_ACCOUNT_REQUIRED'],
+    ['invalid-accounts', 'WALLET_ACCOUNT_REQUIRED'],
+    ['account-read', 'WALLET_ACCOUNT_READ_UNAVAILABLE'],
+  ]) {
+    let repaired = false; let signatures = 0;
+    const calls = []; const events = []; const errors = [];
+    const controller = createWalletController({
+      injectedWeb3: { talisman: { enable: async () => {
+        if (!repaired && stage === 'authorize') throw new Error(sentinel);
+        return { accounts: { get: async () => {
+          if (!repaired && stage === 'accounts') throw new Error(sentinel);
+          if (!repaired && stage === 'malformed-accounts') return { privateValue: sentinel };
+          if (!repaired && stage === 'empty-accounts') return [];
+          if (!repaired && stage === 'invalid-accounts') return [{ address: '0xnot-a-native-account', name: sentinel }];
+          return [{ address, name: 'Public fixture account' }];
+        } }, signer: { signPayload: async () => { signatures++; assert.fail('Connecting must never sign'); } } };
+      } } },
+      request: async (action, body) => {
+        calls.push({ action, body }); assert.equal(action, 'walletConnect');
+        if (!repaired && stage === 'account-read') throw new TypeError(sentinel);
+        return { connected: true, account: { address: body.address, source: body.source } };
+      },
+      onChange: event => events.push(event), onError: error => errors.push(error),
+      setTimer: () => assert.fail('Connecting must not schedule a run'),
+    });
+    try {
+      await assert.rejects(controller.connect('talisman'), { code: expected });
+      assert.equal(errors.at(-1).code, expected);
+      assert.doesNotMatch(JSON.stringify({ errors: errors.map(error => ({ code: error.code, message: error.message })), events }), /PRIVATE_EXTENSION_TOKEN|private\/wallet\/path/);
+      assert.equal(controller.view().connected, false); assert.equal(controller.view().account, null);
+      assert.deepEqual(controller.view().accounts, []); assert.equal(controller.view().active, null);
+      assert.equal(calls.length, stage === 'account-read' ? 1 : 0);
+      assert.equal(signatures, 0);
+      await assert.rejects(controller.prepare({}), { code: 'WALLET_ACCOUNT_REQUIRED' });
+      await assert.rejects(controller.run(original()), { code: 'WALLET_ACCOUNT_REQUIRED' });
+      assert.equal(calls.length, stage === 'account-read' ? 1 : 0);
+      repaired = true;
+      await controller.connect('talisman');
+      assert.equal(controller.view().address, address);
+      assert.equal(calls.length, stage === 'account-read' ? 2 : 1);
+      assert.ok(calls.every(call => call.action === 'walletConnect'));
+      assert.equal(signatures, 0);
+    } finally { controller.dispose(); }
   }
 });
 

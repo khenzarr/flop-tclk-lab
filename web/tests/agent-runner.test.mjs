@@ -471,6 +471,70 @@ test('failed wallet connection permits one explicit retry and clears only its st
   assert.equal(h.elements.get('wallet-account').value, address); h.app.dispose();
 });
 
+test('wallet connection stage errors show safe recovery copy and clear after an explicit successful reconnect', async () => {
+  const address = '5'.repeat(48); const privateDetail = 'PRIVATE_WALLET_TOKEN /private/extension/path';
+  for (const [stage, code, copy] of [
+    ['authorize', 'WALLET_AUTHORIZATION_UNAVAILABLE', /authorization did not complete/],
+    ['accounts', 'WALLET_ACCOUNTS_UNAVAILABLE', /account list could not be read/],
+    ['malformed-accounts', 'WALLET_ACCOUNTS_UNAVAILABLE', /account list could not be read/],
+    ['account-read', 'WALLET_ACCOUNT_READ_UNAVAILABLE', /local Agent could not finish reading it/],
+  ]) {
+    let repaired = false; let enables = 0; let signatures = 0;
+    const h = await harness({ credentialConfigured: false, injectedWeb3: { talisman: { enable: async () => {
+      enables++;
+      if (!repaired && stage === 'authorize') throw new Error(privateDetail);
+      return { accounts: { get: async () => {
+        if (!repaired && stage === 'accounts') throw new Error(privateDetail);
+        return !repaired && stage === 'malformed-accounts' ? { privateDetail } : [{ address }];
+      } }, signer: { signPayload: async () => { signatures++; assert.fail('Connection must not sign'); } } };
+    } } }, walletRequest: async (action, body) => {
+      assert.equal(action, 'walletConnect');
+      if (!repaired && stage === 'account-read') throw new TypeError(privateDetail);
+      return { connected: true, account: { address: body.address, source: body.source } };
+    } });
+    try {
+      await h.click('funding-wallet'); await h.click('wallet-connect');
+      const banner = h.elements.get('agent-message');
+      assert.equal(banner.hidden, false); assert.equal(banner.dataset.errorCode, code);
+      assert.equal(banner.dataset.errorScope, 'wallet-connection'); assert.match(banner.textContent, copy);
+      assert.doesNotMatch(banner.textContent, /PRIVATE_WALLET_TOKEN|private\/extension\/path|connection was refused/);
+      assert.equal(h.elements.get('wallet-connect').disabled, false);
+      assert.equal(h.elements.get('prepare-task').disabled, true);
+      assert.equal(h.calls.filter(call => call.path.endsWith('/walletConnect')).length, stage === 'account-read' ? 1 : 0);
+      assert.equal(enables, 1); assert.equal(signatures, 0);
+      repaired = true; await h.click('wallet-connect');
+      assert.equal(enables, 2); assert.equal(banner.hidden, true);
+      assert.equal(h.elements.get('wallet-connect').textContent, 'Connected');
+      assert.equal(h.elements.get('wallet-account').value, address);
+      assert.equal(h.calls.filter(call => /walletPrepare|walletRun|walletSign/.test(call.path)).length, 0);
+      assert.equal(signatures, 0);
+    } finally { h.app.dispose(); }
+  }
+});
+
+test('pairing expiry during wallet account read remains a local connection error and starts no payment', async () => {
+  const address = '5'.repeat(48); let enables = 0;
+  const h = await harness({ injectedWeb3: { talisman: { enable: async () => {
+    enables++; return { accounts: { get: async () => [{ address }] }, signer: { signPayload: async () => assert.fail('No signing') } };
+  } } }, walletRequest: async action => {
+    assert.equal(action, 'walletConnect');
+    return new Response(JSON.stringify({ error: 'PAIRING_REQUIRED', message: 'PRIVATE_PAIRING_TOKEN' }), { status: 401 });
+  } });
+  try {
+    await h.click('funding-wallet'); await h.click('wallet-connect');
+    const banner = h.elements.get('agent-message');
+    assert.equal(banner.dataset.errorCode, 'PAIRING_EXPIRED');
+    assert.match(banner.textContent, /local connection expired/);
+    assert.doesNotMatch(banner.textContent, /PRIVATE_PAIRING_TOKEN|connection was refused|authorization did not complete/);
+    assert.equal(h.values.has('blackbox-agent-session'), false);
+    assert.equal(h.elements.get('wallet-connect').disabled, true);
+    assert.equal(h.elements.get('prepare-task').disabled, true);
+    await h.click('wallet-connect'); assert.equal(enables, 1);
+    assert.equal(h.calls.filter(call => call.path.endsWith('/walletConnect')).length, 1);
+    assert.equal(h.calls.filter(call => /walletPrepare|walletRun|walletSign/.test(call.path)).length, 0);
+  } finally { h.app.dispose(); }
+});
+
 test('successful wallet selection preserves an unrelated payment error', async () => {
   const address = '5'.repeat(48);
   const h = await harness({ prepareError: 'RECEIPT_BINDING_MISMATCH', injectedWeb3: {

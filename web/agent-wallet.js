@@ -5,6 +5,8 @@ const SIGNATURE = /^0x(?:[0-9a-fA-F]{128}|[0-9a-fA-F]{130}|[0-9a-fA-F]{132})$/;
 const TERMINAL = new Set(['COMPLETE', 'REFUNDED', 'UNKNOWN', 'REJECTED', 'CANCELED', 'FAILED', 'PAYMENT_REPORTED', 'OUTPUT_RECEIVED']);
 const PROVIDERS = new Set(['polkadot-js', 'talisman', 'subwallet-js']);
 const CONNECTION_CODES = new Set(['WALLET_DISCONNECTED', 'WALLET_PROVIDER_UNSUPPORTED', 'WALLET_ACCOUNT_REQUIRED',
+  'WALLET_AUTHORIZATION_UNAVAILABLE', 'WALLET_ACCOUNTS_UNAVAILABLE', 'WALLET_ACCOUNT_READ_UNAVAILABLE',
+  'PAIRING_EXPIRED', 'AGENT_SESSION_REQUIRED', 'AGENT_RESPONSE_INVALID',
   'WALLET_ACCOUNT_INVALID', 'WALLET_NETWORK_UNAVAILABLE', 'WALLET_RUNTIME_UNSUPPORTED', 'WALLET_NETWORK_REFUSED',
   'NETWORK_IDENTITY_UNVERIFIED', 'WALLET_READ_TIMEOUT', 'WALLET_FINALITY_STALE', 'LOCAL_STATE_BUSY',
   'WALLET_REQUEST_INVALID', 'WALLET_RESPONSE_INVALID', 'WALLET_BUSY', 'WALLET_SDK_PIN_MISMATCH']);
@@ -70,6 +72,8 @@ export function createWalletController({ document, injectedWeb3 = {}, request, o
         || connected.source !== source) throw error('WALLET_RESPONSE_INVALID');
       account = clone(connected); address = connected.address; extensionAddress = item.address;
       emitAccount(); return clone(account);
+    } catch (cause) {
+      throw error(CONNECTION_CODES.has(cause?.code) ? cause.code : 'WALLET_ACCOUNT_READ_UNAVAILABLE');
     } finally { selecting = false; }
   }
   async function connect(selectedSource) {
@@ -78,19 +82,22 @@ export function createWalletController({ document, injectedWeb3 = {}, request, o
     const selected = selectedSource ?? document?.getElementById?.('wallet-provider')?.value ?? (choices.length === 1 ? choices[0].id : null);
     if (!selected || !choices.some(item => item.id === selected)) throw error(choices.length ? 'WALLET_PROVIDER_REQUIRED' : 'WALLET_EXTENSION_REQUIRED');
     connectBusy = true; const currentEpoch = ++epoch; stopPolling();
+    let failureCode = 'WALLET_AUTHORIZATION_UNAVAILABLE';
     try {
       const enabled = await injectedWeb3[selected].enable('TCLK BLACKBOX — FLOP Testnet');
       if (disposed || epoch !== currentEpoch) throw fail('WALLET_DISCONNECTED');
       if (typeof enabled?.accounts?.get !== 'function' || typeof enabled?.signer?.signPayload !== 'function') throw fail('WALLET_PROVIDER_UNSUPPORTED');
       provider = enabled; source = selected; address = null; extensionAddress = null; account = null;
+      failureCode = 'WALLET_ACCOUNTS_UNAVAILABLE';
       accounts = await listAccounts(enabled);
       if (!accounts.length) throw fail('WALLET_ACCOUNT_REQUIRED');
       emitAccount();
+      failureCode = 'WALLET_ACCOUNT_READ_UNAVAILABLE';
       if (accounts.length === 1) await select(accounts[0].address);
       return view();
     } catch (cause) {
       if (epoch === currentEpoch) { provider = null; source = null; address = null; extensionAddress = null; account = null; accounts = []; emitAccount(); }
-      throw error(CONNECTION_CODES.has(cause?.code) ? cause.code : 'WALLET_CONNECTION_REFUSED');
+      throw error(CONNECTION_CODES.has(cause?.code) ? cause.code : failureCode);
     } finally { connectBusy = false; }
   }
   async function prepare(draft) {
