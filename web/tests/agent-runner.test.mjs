@@ -18,7 +18,7 @@ function element(tag = 'div') {
 }
 const submitEvent = () => ({ preventDefault() {} });
 
-async function harness({ paired = true, credentialConfigured = true, runResponse, configureResponse, initialRuns = [], spendingFrozen = false, dailyLimitFlop = null, omitDailyLimit = false, prepareError, statusError, savedSession, hash, reducedMotion = false, injectedWeb3 = {}, walletRequest } = {}) {
+async function harness({ paired = true, credentialConfigured = true, runResponse, stopResponse, configureResponse, initialRuns = [], spendingFrozen = false, dailyLimitFlop = null, omitDailyLimit = false, prepareError, statusError, savedSession, hash, reducedMotion = false, injectedWeb3 = {}, walletRequest } = {}) {
   const elements = new Map(Array.from(markup.matchAll(/id="([^"]+)"/g), ([, id]) => [id, element()]));
   const presets = ['custom', 'release-summary', 'explain-log'].map(task => { const node = element('button'); node.dataset.task = task; return node; });
   const body = element('body'); const scrolls = [];
@@ -35,12 +35,12 @@ async function harness({ paired = true, credentialConfigured = true, runResponse
     const body = JSON.parse(options.body); calls.push({ path, body });
     let value;
     if (path.includes('/wallet') && walletRequest) { value = await walletRequest(path.split('/').at(-1), body); if (value instanceof Response) return value; }
-    else if (path.endsWith('/status')) { assert.ok(options.signal instanceof AbortSignal); if (statusError) throw statusError; value = { network: 'FLOP Testnet', phase: 'NOT_VERIFIED', credentialConfigured: credential, gateway: { ready: true }, ...(omitDailyLimit ? {} : { dailyLimitFlop }), spendingFrozen, models: [{ id: model, name: 'Fixture model' }], runs: initialRuns }; }
+    else if (path.endsWith('/status')) { assert.equal(options.signal, undefined); if (statusError) throw statusError; value = { network: 'FLOP Testnet', phase: 'NOT_VERIFIED', credentialConfigured: credential, gateway: { ready: true }, ...(omitDailyLimit ? {} : { dailyLimitFlop }), spendingFrozen, models: [{ id: model, name: 'Fixture model' }], runs: initialRuns }; }
     else if (path.endsWith('/configure')) { credential = true; value = configureResponse ?? { credentialConfigured: true }; }
     else if (path.endsWith('/prepare')) { if (prepareError) return { ok: false, status: 409, json: async () => ({ error: prepareError }) }; value = { ...baseRun, ...body }; }
     else if (path.endsWith('/run')) { if (runResponse) return runResponse(body); value = { ...baseRun, status: 'OUTPUT_RECEIVED', output: 'A useful fixture result.' }; }
     else if (path.endsWith('/reconcile')) value = { ...baseRun, status: 'UNKNOWN' };
-    else if (path.endsWith('/stop')) value = { ...baseRun, status: 'UNKNOWN' };
+    else if (path.endsWith('/stop')) value = stopResponse ?? { ...baseRun, status: 'UNKNOWN' };
     else throw new Error('UNEXPECTED_REQUEST');
     return { ok: true, status: 200, json: async () => value };
   };
@@ -108,6 +108,23 @@ test('an uncertain request never retries and exposes only reconciliation', async
   await h.click('reconcile-run');
   assert.equal(h.calls.at(-1).path, '/agent/api/reconcile');
   assert.equal(h.calls.filter(item => item.path.endsWith('/run')).length, 1);
+});
+
+test('an active wallet record exposes explicit Stop waiting and preserves its unknown payment without restarting work', async () => {
+  const run = { ...baseRun, funding: 'wallet', status: 'WALLET_RUNNING', walletPlan: {},
+    journal: [{ kind: 'wallet-sign' }, { kind: 'chain-submit' }] };
+  const stopped = { ...run, status: 'UNKNOWN', errorCode: 'WALLET_EXECUTION_STOPPED' };
+  const h = await harness({ initialRuns: [run], stopResponse: stopped });
+  try {
+    await h.elements.get('history-list').children[0].listeners.click();
+    assert.equal(h.elements.get('active-actions').hidden, false);
+    await h.click('stop-run');
+    assert.deepEqual(h.calls.at(-1), { path: '/agent/api/stop', body: { id: run.id } });
+    assert.equal(h.elements.get('active-actions').hidden, true);
+    assert.equal(h.elements.get('run-status').textContent, 'Wallet outcome unknown');
+    assert.match(h.elements.get('agent-message').textContent, /Local waiting stopped.*checked separately/);
+    assert.equal(h.calls.filter(call => /walletRun|walletSign|walletReconcile/.test(call.path)).length, 0);
+  } finally { h.app.dispose(); }
 });
 
 test('pending payment is advisory and does not block a separately reviewed new run', async () => {

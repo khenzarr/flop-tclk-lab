@@ -71,9 +71,9 @@ async function resolvePublic(host, resolver, signal) {
 
 // A per-endpoint SDK fetch adapter. It never changes global fetch, follows redirects,
 // uses proxies, or lets DNS choose a different address after validation.
-export function createMinerFetch(endpoint, { resolver = lookup, requester = httpsRequest, allowPost = false, timeoutMs = 15000 } = {}) {
+export function createMinerFetch(endpoint, { resolver = lookup, requester = httpsRequest, allowPost = false, timeoutMs = 0 } = {}) {
   const target = parseEndpoint(endpoint);
-  if (!Number.isInteger(timeoutMs) || timeoutMs < 100 || timeoutMs > 60000) throw fail('MINER_TIMEOUT_INVALID');
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 0 || timeoutMs > 2147483647) throw fail('MINER_TIMEOUT_INVALID');
   return async (input, options = {}) => {
     let url; try { url = new URL(input); } catch { throw fail('MINER_REQUEST_REFUSED'); }
     const method = options.method ?? 'GET';
@@ -100,7 +100,9 @@ export function createMinerFetch(endpoint, { resolver = lookup, requester = http
       if (controller.signal.aborted) return;
       abortCode = code; controller.abort();
     };
-    const timer = setTimeout(() => abortRequest('MINER_REQUEST_TIMEOUT'), timeoutMs);
+    // Zero disables the local clock; external cancellation still interrupts DNS
+    // and the socket. Explicit callers may opt into a deadline of their own.
+    const timer = timeoutMs > 0 ? setTimeout(() => abortRequest('MINER_REQUEST_TIMEOUT'), timeoutMs) : undefined;
     let externalAbort;
     try {
       if (options.signal) {

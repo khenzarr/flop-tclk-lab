@@ -98,7 +98,7 @@ export class AgentService {
     } finally { clearTimeout(timeout); if (this.controllers.get(id) === controller) this.controllers.delete(id); }
   }
   async stop({ id }) {
-    if ((await this.store.read(id)).funding === 'wallet') return this.wallet.cancel({ id });
+    if ((await this.store.read(id)).funding === 'wallet') return this.wallet.stop({ id });
     const controller = this.controllers.get(id);
     if (controller) { controller.abort(); return { ...this.view(await this.store.read(id)), errorCode: 'WAIT_STOPPED_OUTCOME_UNKNOWN' }; }
     return this.store.transaction(async () => {

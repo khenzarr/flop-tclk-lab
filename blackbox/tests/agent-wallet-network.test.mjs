@@ -138,3 +138,21 @@ test('SDK deadline aborts stay distinguishable from explicit cancellation even d
   await assert.rejects(pending, /MINER_REQUEST_ABORTED/);
   assert.equal(h.calls.length, 0);
 });
+
+test('default miner HTTP and DNS waits have no local timer and stop only on explicit cancellation', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const duringDns of [false, true]) {
+    const h = harness({ stalled: true }); const controller = new AbortController();
+    const fetcher = createMinerFetch(ENDPOINT, { ...h, ...(duringDns ? { resolver: () => new Promise(() => {}) } : {}) });
+    let settled = false;
+    const pending = fetcher(`${ENDPOINT}/session/info`, { signal: controller.signal }).then(
+      value => { settled = true; return { value }; }, error => { settled = true; return { error }; });
+    await new Promise(resolve => setImmediate(resolve));
+    t.mock.timers.tick(24 * 60 * 60 * 1000);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(settled, false, 'the removed local timeout must not reject a waiting request');
+    controller.abort();
+    assert.match((await pending).error.message, /MINER_REQUEST_ABORTED/);
+    assert.equal(h.calls.length, duringDns ? 0 : 1);
+  }
+});

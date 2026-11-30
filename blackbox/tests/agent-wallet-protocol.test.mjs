@@ -40,7 +40,7 @@ function fixturePair(seed) {
 }
 
 function protocolHarness({ corruptReceipt = false, postFailure, malformedOpen = false, pendingAck = false, wireTurnDelayMs,
-  visibilityFailures = 0, openFailureBody, openAttemptsChanged } = {}) {
+  visibilityFailures = 0, openFailureBody, openAttemptsChanged, wireDelayPhase, wireDelayMs } = {}) {
   const funding = fixturePair(71); const miner = fixturePair(72);
   const enclave = cc.SessionKey.fromSeed(new Uint8Array(32).fill(73));
   const identity = { requestedSlug: 'fixture/model', registryModel: 'Fixture', registryVersion: '1',
@@ -53,6 +53,9 @@ function protocolHarness({ corruptReceipt = false, postFailure, malformedOpen = 
   const seenAuthNonces = new Set();
   let turnStarted;
   const whenTurnStarted = new Promise(resolve => { turnStarted = resolve; });
+  const delayedRequests = []; let wireWaiter;
+  const waitForDelayedRequest = () => delayedRequests.length ? Promise.resolve(delayedRequests.shift())
+    : new Promise(resolve => { wireWaiter = resolve; });
   const encodedPayload = new Uint8Array(300).fill(19);
   let privateIntent; let agentKey; let host; let settledClaim; let generatedReceipt;
   const at = {
@@ -197,7 +200,7 @@ function protocolHarness({ corruptReceipt = false, postFailure, malformedOpen = 
     }
     assert.fail(`unexpected fixture endpoint: ${path}`);
   };
-  const minerFetch = wireTurnDelayMs === undefined ? fixtureFetch : (origin, access) => createMinerFetch(origin, {
+  const minerFetch = wireTurnDelayMs === undefined && wireDelayPhase === undefined ? fixtureFetch : (origin, access) => createMinerFetch(origin, {
     ...access, resolver: async () => [{ address: '8.8.8.8', family: 4 }],
     requester: (options, callback) => {
       const request = new EventEmitter(); let timer; let destroyed = false;
@@ -214,7 +217,13 @@ function protocolHarness({ corruptReceipt = false, postFailure, malformedOpen = 
             callback(stream);
           } catch (error) { request.emit('error', error); }
         };
-        if (options.path === '/session/turn') { timer = setTimeout(deliver, wireTurnDelayMs); turnStarted(); }
+        const delayed = wireDelayPhase !== undefined && options.path === `/session/${wireDelayPhase}` && counts.broadcasts > 0;
+        if (delayed) {
+          timer = setTimeout(deliver, wireDelayMs);
+          if (wireWaiter) { const resolve = wireWaiter; wireWaiter = null; resolve(options.path); }
+          else delayedRequests.push(options.path);
+        }
+        else if (options.path === '/session/turn' && wireTurnDelayMs !== undefined) { timer = setTimeout(deliver, wireTurnDelayMs); turnStarted(); }
         else queueMicrotask(deliver);
       };
       return request;
@@ -227,7 +236,7 @@ function protocolHarness({ corruptReceipt = false, postFailure, malformedOpen = 
     saveVerified: async (receipt, claim, savedReply) => { counts.saved.push({ receipt, claim, reply: savedReply }); counts.timeline.push('save-verified'); } };
   const draft = { address: funding.address, miner: miner.address, endpoint, model: identity.requestedSlug,
     prompt: 'A synthetic public task.', maxCostRaw: '2000', maxFeeRaw: '100' };
-  return { adapter, hooks, draft, counts, whenTurnStarted, getIntent: () => privateIntent };
+  return { adapter, hooks, draft, counts, whenTurnStarted, waitForDelayedRequest, getIntent: () => privateIntent };
 }
 
 test('an unaccepted open waits for miner chain visibility using the same body and fresh auth without replaying funding or inference', { timeout: 15000 }, async t => {
@@ -308,6 +317,27 @@ test('a valid slow miner response survives the former 15-second inner deadline a
   assert.equal(outcome.result.settlementVerification, 'FINALIZED_EXACT');
   assert.equal(h.counts.broadcasts, 1);
   assert.deepEqual(h.counts.posts, ['/session/open', '/session/turn', '/session/ack', '/session/checkpoint', '/session/close']);
+});
+
+test('miner information, inference and close waits survive the removed local HTTP and session deadlines', { timeout: 15000 }, async t => {
+  for (const [phase, delayMs, calls] of [['info', 20000, 2], ['turn', 90000, 1], ['close', 23 * 60 * 1000, 1]]) {
+    await t.test(phase, async t => {
+      t.mock.timers.enable({ apis: ['setTimeout'] });
+      const h = protocolHarness({ wireDelayPhase: phase, wireDelayMs: delayMs });
+      const prepared = await h.adapter.prepare(h.draft, h.hooks); t.after(() => prepared.dispose());
+      const pending = prepared.execute().then(result => ({ result }), error => ({ error }));
+      for (let index = 0; index < calls; index++) {
+        await h.waitForDelayedRequest();
+        if (phase === 'close') assert.equal(h.counts.saved[0].reply, reply, 'the answer remains saved while close waits');
+        t.mock.timers.tick(delayMs);
+      }
+      const outcome = await pending;
+      assert.ifError(outcome.error); assert.equal(outcome.result.reply, reply);
+      assert.equal(outcome.result.settlementVerification, 'FINALIZED_EXACT');
+      assert.equal(h.counts.signatures, 1); assert.equal(h.counts.broadcasts, 1);
+      assert.deepEqual(h.counts.posts, ['/session/open', '/session/turn', '/session/ack', '/session/checkpoint', '/session/close']);
+    });
+  }
 });
 
 test('pinned real SDK composes wallet funding, authenticated turn verification and exact finalized cooperative settlement', { timeout: 15000 }, async t => {

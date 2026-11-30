@@ -29,19 +29,30 @@ async function harness(options = {}) {
         escrowRaw: value.maxCostRaw, feeAllowanceRaw: value.maxFeeRaw, feeEstimateRaw: '1', callHex: '0x010203', promptSha256: digest(value.prompt), specVersion: 1014040, ...options.plan };
       lastPlan = plan;
       if (options.prepared) await options.prepared();
+      let disposed = false; let rejectWaiting;
+      const waitForStop = () => new Promise((_resolve, reject) => {
+        if (disposed) reject(new Error('WALLET_EXECUTION_STOPPED'));
+        else rejectWaiting = reject;
+      });
       return { plan, async execute() {
         if (options.executeError) throw options.executeError;
         await hooks.beforeWrite('wallet-sign'); calls.signature++;
         const signed = await hooks.signPayload({ address: value.address, genesisHash: TESTNET_GENESIS, method: plan.callHex, era: '0x8500', tip: '0x00', ...options.payload });
         assert.equal(signed.signature, signature);
         await hooks.beforeWrite('chain-submit', { txHash: `0x${'12'.repeat(32)}` }); calls.chain++;
+        if (options.waitAfterChain) await waitForStop();
         if (options.failAfterChain) throw options.afterChainError ?? new Error('SECRET ambiguous network details');
         for (const path of ['/session/open', '/session/turn', '/session/ack', '/session/checkpoint', '/session/close']) { await hooks.beforeWrite('miner-post', { path }); calls.post++; }
         await hooks.saveVerified({ output: '0x01' }, { agentReceiptSig: '0x02' }, options.verifiedReply);
+        if (options.waitAfterVerify) await waitForStop();
         if (options.failAfterVerify) throw new Error('PRIVATE_LATE_SETTLEMENT_FAILURE');
         if (options.duplicatePost) await hooks.beforeWrite('miner-post', { path: '/session/turn' });
         return { reply: 'Fixture verified reply.', settlementVerification: 'FINALIZED_EXACT', observation: { kind: 'SETTLED', txHash: `0x${'d1'.repeat(32)}` } };
-      }, async dispose() { calls.dispose++; if (options.disposeError) throw new Error('Fixture cleanup failure'); } };
+      }, async dispose() {
+        if (disposed) return;
+        disposed = true; calls.dispose++; rejectWaiting?.(new Error('WALLET_EXECUTION_STOPPED'));
+        if (options.disposeError) throw new Error('Fixture cleanup failure');
+      } };
     },
     async reconcile() { calls.reconcile++; return options.observation ?? { kind: 'UNKNOWN', settlementVerification: 'NOT_VERIFIED' }; },
   };
@@ -484,6 +495,95 @@ test('wallet cancellation is durable, idempotent and cannot cancel an attempted 
     assert.equal(h.calls.signature + h.calls.post, 0);
     const next = await h.wallet.prepare(draft()); await approve(h, next);
     await assert.rejects(h.wallet.cancel({ id: next.id }), /WALLET_RECOVERY_REQUIRED/);
+  } finally { await h.cleanup(); }
+});
+
+test('explicit local stop rejects a pending wallet prompt and prevents its late signature or submission', async () => {
+  const h = await harness();
+  try {
+    const unsigned = await h.wallet.prepare(draft());
+    assert.equal((await h.service.stop({ id: unsigned.id })).status, 'CANCELED');
+    const run = await h.wallet.prepare(draft());
+    await h.wallet.run({ id: run.id, approvalHash: run.approvalHash });
+    const pending = await until(() => h.wallet.progress({ id: run.id }), value => Boolean(value.pendingSignature));
+    const stopped = await h.service.stop({ id: run.id });
+    assert.equal(stopped.status, 'REJECTED'); assert.equal(stopped.errorCode, 'WALLET_EXECUTION_STOPPED');
+    assert.equal(h.wallet.signatures.has(run.id), false);
+    await assert.rejects(h.wallet.sign({ id: run.id, requestId: pending.pendingSignature.requestId, signature }), /WALLET_SIGNATURE_REFUSED/);
+    await until(async () => h.wallet.handles.has(run.id), value => !value);
+    const final = await h.wallet.progress({ id: run.id });
+    assert.equal(final.errorCode, 'WALLET_EXECUTION_STOPPED'); assert.equal(final.status, 'REJECTED');
+    assert.deepEqual([h.calls.signature, h.calls.chain, h.calls.post], [1, 0, 0]);
+    await assert.rejects(h.wallet.run({ id: run.id, approvalHash: run.approvalHash }), /RUN_ALREADY_ATTEMPTED/);
+    await assert.rejects(h.wallet.beforeWrite(run.id, 'chain-submit', {}), /WALLET_APPROVAL_CHANGED/);
+  } finally { await h.cleanup(); }
+});
+
+test('explicit local stop aborts an unbounded read after submission without refunding or replaying it', async () => {
+  const h = await harness({ waitAfterChain: true });
+  try {
+    const run = await h.wallet.prepare(draft());
+    await h.wallet.run({ id: run.id, approvalHash: run.approvalHash });
+    const pending = await until(() => h.wallet.progress({ id: run.id }), value => Boolean(value.pendingSignature));
+    await h.wallet.sign({ id: run.id, requestId: pending.pendingSignature.requestId, signature });
+    await until(async () => h.calls.chain, value => value === 1);
+    h.advance(30 * 60 * 1000);
+    assert.equal((await h.wallet.progress({ id: run.id })).status, 'WALLET_RUNNING');
+    const stopped = await h.service.stop({ id: run.id });
+    assert.equal(stopped.status, 'UNKNOWN'); assert.equal(stopped.errorCode, 'WALLET_EXECUTION_STOPPED');
+    assert.equal(stopped.settlementVerification, 'NOT_CHAIN_VERIFIED');
+    await until(async () => h.wallet.handles.has(run.id), value => !value);
+    await later();
+    const final = await h.wallet.progress({ id: run.id });
+    assert.equal(final.status, 'UNKNOWN'); assert.equal(final.errorCode, 'WALLET_EXECUTION_STOPPED');
+    assert.equal(h.calls.dispose, 1); assert.equal(h.calls.chain, 1); assert.equal(h.calls.post, 0);
+    const journal = structuredClone(final.journal);
+    assert.deepEqual((await h.service.stop({ id: run.id })).journal, journal);
+    assert.equal(h.calls.chain, 1); assert.equal(h.calls.post, 0);
+  } finally { await h.cleanup(); }
+});
+
+test('local stop preserves a verified answer and exact terminal evidence during concurrent unwinding', async () => {
+  for (const exactTerminal of [false, true]) {
+    const h = await harness({ waitAfterVerify: true, verifiedReply: 'A verified saved fixture answer.' });
+    try {
+      const run = await h.wallet.prepare(draft());
+      await h.wallet.run({ id: run.id, approvalHash: run.approvalHash });
+      const pending = await until(() => h.wallet.progress({ id: run.id }), value => Boolean(value.pendingSignature));
+      await h.wallet.sign({ id: run.id, requestId: pending.pendingSignature.requestId, signature });
+      await until(() => h.wallet.progress({ id: run.id }), value => Boolean(value.output));
+      if (exactTerminal) await h.wallet.update(run.id, value => {
+        value.status = 'COMPLETE'; value.receiptStatus = 'settled'; value.settlementVerification = 'FINALIZED_EXACT';
+        value.observation = { kind: 'SETTLED', channelId: run.walletPlan.channelId, txHash: `0x${'d1'.repeat(32)}` };
+      });
+      const before = await h.wallet.progress({ id: run.id });
+      await h.service.stop({ id: run.id }); await later();
+      const final = await h.wallet.progress({ id: run.id });
+      assert.equal(final.output, 'A verified saved fixture answer.');
+      assert.equal(final.status, exactTerminal ? 'COMPLETE' : 'UNKNOWN');
+      assert.equal(final.settlementVerification, exactTerminal ? 'FINALIZED_EXACT' : 'NOT_CHAIN_VERIFIED');
+      assert.equal(final.receiptStatus, exactTerminal ? 'settled' : 'verified');
+      assert.deepEqual(final.journal, before.journal);
+      if (exactTerminal) assert.deepEqual(final.observation, before.observation);
+      else assert.equal(final.errorCode, 'WALLET_EXECUTION_STOPPED');
+      assert.equal(h.calls.chain, 1); assert.equal(h.calls.post, 5); assert.equal(h.calls.dispose, 1);
+      assert.doesNotMatch(JSON.stringify(final), /privateReceipt|privateClaim|agentReceiptSig/);
+    } finally { await h.cleanup(); }
+  }
+});
+
+test('stopping an older unresolved record is a read-only no-op and does not replace its original cause', async () => {
+  const h = await harness({ failAfterChain: true, afterChainError: new Error('MINER_REQUEST_TIMEOUT') });
+  try {
+    const run = await h.wallet.prepare(draft());
+    await approve(h, run);
+    await until(async () => h.wallet.handles.has(run.id), value => !value);
+    const before = await h.wallet.progress({ id: run.id });
+    assert.equal(before.status, 'UNKNOWN'); assert.equal(before.errorCode, 'MINER_REQUEST_TIMEOUT');
+    const counts = structuredClone(h.calls);
+    assert.deepEqual(await h.service.stop({ id: run.id }), before);
+    assert.deepEqual(await h.wallet.progress({ id: run.id }), before);
+    assert.deepEqual(h.calls, counts);
   } finally { await h.cleanup(); }
 });
 

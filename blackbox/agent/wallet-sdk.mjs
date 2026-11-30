@@ -5,7 +5,6 @@ import { TESTNET_GENESIS } from './gateway.mjs';
 
 export const WALLET_SDK_VERSION = '0.14.0';
 export const WALLET_RPC = 'wss://testnet.flop.network/';
-const SESSION_MS = 22 * 60 * 1000;
 const OPEN_VISIBILITY_WAIT_MS = 60000;
 const OPEN_VISIBILITY_INTERVAL_MS = 2000;
 const OPEN_VISIBILITY_ATTEMPTS = 31;
@@ -146,7 +145,7 @@ export class WalletSdkAdapter {
       || typeof draft.prompt !== 'string' || Buffer.byteLength(draft.prompt) > 16000) throw fail('WALLET_DRAFT_INVALID');
     const { sdk, api } = await this.connection();
     let intent; let plan; let claim; let verifiedReceipt; let observation; let approved = false; let disposed = false; let executionStarted = false;
-    let gateResolve; let gateReject; let readyResolve; let readyReject; let sessionDeadline = null;
+    let gateResolve; let gateReject; let readyResolve; let readyReject;
     const gate = new Promise((resolve, reject) => { gateResolve = resolve; gateReject = reject; });
     // A preflight failure can happen before onPrepared ever waits on this gate.
     gate.catch(() => {});
@@ -154,7 +153,7 @@ export class WalletSdkAdapter {
     const abort = new AbortController(); const posts = new Set(); let chainSubmitted = false; let walletSigned = false;
     let recoveryBlocked = false; let verificationPending = false;
     const assertActive = () => {
-      if (disposed || abort.signal.aborted || !approved || (sessionDeadline !== null && this.now() >= sessionDeadline)) throw fail('WALLET_EXECUTION_STOPPED');
+      if (disposed || abort.signal.aborted || !approved) throw fail('WALLET_EXECUTION_STOPPED');
     };
     const oneShot = async (kind, data) => { assertActive(); await hooks.beforeWrite(kind, data); assertActive(); };
     let rawFetch; let openAttempt = 0; let openBodyHash; let retryOpen = false;
@@ -194,11 +193,11 @@ export class WalletSdkAdapter {
       if (agentAddress === miner) throw fail('WALLET_COMMON_CONTROL_MINER_REFUSED');
       // DNS, TLS and the worker's authentication surface must respond before any escrow preview.
       // A challenge proves reachability/authentication only; it does not prove serving readiness.
-      const readFetch = this.minerFetch(draft.endpoint, { allowPost: false, timeoutMs: 30000 });
+      const readFetch = this.minerFetch(draft.endpoint, { allowPost: false, timeoutMs: 0 });
       for (let attempt = 0; attempt < 2; attempt++) {
         try {
           const response = await readFetch(`${draft.endpoint}/session/info`, {
-            method: 'GET', signal: AbortSignal.any([abort.signal, AbortSignal.timeout(30000)]),
+            method: 'GET', signal: abort.signal,
           });
           const advertisedChallenge = response.headers.get('x-flop-session-challenge');
           await response.body?.cancel();
@@ -217,9 +216,9 @@ export class WalletSdkAdapter {
           throw fail('WALLET_MINER_PROBE_UNAVAILABLE');
         }
       }
-      // Match the SDK's session HTTP deadline. A shorter inner timeout would
-      // abort a valid slow inference before the official transport can finish.
-      rawFetch = this.minerFetch(draft.endpoint, { allowPost: true, timeoutMs: 60000 });
+      // Miner HTTP waits have no local deadline. Chain protocol deadlines and
+      // explicit user cancellation remain independent of connection latency.
+      rawFetch = this.minerFetch(draft.endpoint, { allowPost: true, timeoutMs: 0 });
       const options = { api, signer: { address: agentAddress, signer: { signPayload: () => { throw fail('WALLET_UNAPPROVED_SIGN'); } } },
         miner, endpoint: draft.endpoint, model: draft.model, prompt: draft.prompt,
         maxFlop: BigInt(draft.maxCostRaw), maxTokens: 700, maxDurationSeconds: 1200, via: 'force',
@@ -314,14 +313,14 @@ export class WalletSdkAdapter {
       };
       rt.info = async (id, key) => {
         try {
-          const probe = await safeFetch(`${draft.endpoint}/session/info`, { signal: AbortSignal.timeout(10000) });
+          const probe = await safeFetch(`${draft.endpoint}/session/info`, { signal: abort.signal });
           challenge = probe.headers.get('x-flop-session-challenge'); await probe.body?.cancel();
           if (typeof challenge !== 'string' || !challenge || challenge.length > 4096) throw fail('WALLET_MINER_CHALLENGE_MISSING');
-          return await sdk.fetchMinerSessionInfo(draft.endpoint, signedHeaders(id, key)('GET', '/session/info', ''), AbortSignal.timeout(60000), safeFetch);
+          return await sdk.fetchMinerSessionInfo(draft.endpoint, signedHeaders(id, key)('GET', '/session/info', ''), abort.signal, safeFetch);
         } catch (error) { recoveryBlocked = true; throw error; }
       };
       rt.transport = (id, key) => {
-        const transport = new sdk.HttpSessionTransport(draft.endpoint, 60000, { signal: abort.signal, requestHeaders: signedHeaders(id, key), fetchImpl: safeFetch });
+        const transport = new sdk.HttpSessionTransport(draft.endpoint, 0, { signal: abort.signal, requestHeaders: signedHeaders(id, key), fetchImpl: safeFetch });
         transport.bind(id);
         const serve = transport.serveTurn.bind(transport);
         transport.serveTurn = async input => { verificationPending = true; return serve(input); };
@@ -333,7 +332,7 @@ export class WalletSdkAdapter {
       };
       rt.open = async (id, key) => {
         const deadline = this.now() + OPEN_VISIBILITY_WAIT_MS;
-        const openSignal = AbortSignal.any([abort.signal, AbortSignal.timeout(OPEN_VISIBILITY_WAIT_MS)]);
+        const openSignal = abort.signal;
         try {
           for (;;) {
             try { return await sdk.notifyMinerOpen(draft.endpoint, id, key.publicKey, {}, openSignal, signedHeaders(id, key), safeFetch, { waitMs: 0, intervalMs: 0 }); }
@@ -371,7 +370,7 @@ export class WalletSdkAdapter {
         // Cooperative settlement signs full escrow; the earlier force-recovery claim differs.
         await hooks.saveVerified(verifiedReceipt, settlement); claim = settlement;
         let reported; let deliveryError;
-        try { reported = await sdk.notifyMinerClose(draft.endpoint, settlement, {}, AbortSignal.timeout(60000), signedHeaders(settlement.channelId, key), safeFetch); }
+        try { reported = await sdk.notifyMinerClose(draft.endpoint, settlement, {}, abort.signal, signedHeaders(settlement.channelId, key), safeFetch); }
         catch (error) { deliveryError = error; }
         // A failed delivery is never retried. Finality can still reveal its original outcome.
         let nextBlock = BigInt(fromBlock);
@@ -385,7 +384,7 @@ export class WalletSdkAdapter {
           }
           if (result.classification === 'REFUNDED') throw Object.assign(fail('WALLET_CHANNEL_REFUNDED'), { code: 'TERMINAL_OUTCOME' });
           if (result.finalizedBlock) nextBlock = BigInt(result.finalizedBlock) + 1n;
-          if (disposed || this.now() >= sessionDeadline) throw Object.assign(fail('WALLET_SETTLEMENT_UNKNOWN'), { code: 'RECONCILIATION_UNKNOWN', cause: deliveryError });
+          if (disposed) throw Object.assign(fail('WALLET_SETTLEMENT_UNKNOWN'), { code: 'RECONCILIATION_UNKNOWN', cause: deliveryError });
           await bounded(new Promise(resolve => setTimeout(resolve, 1000)), 1500);
         }
       };
@@ -402,15 +401,14 @@ export class WalletSdkAdapter {
       const publicPlan = await bounded(ready, 60000);
       return { plan: publicPlan, execute: async () => {
         if (executionStarted || disposed) throw fail('WALLET_RUN_ALREADY_ATTEMPTED');
-        executionStarted = true; approved = true; sessionDeadline = this.now() + SESSION_MS;
-        const timeout = setTimeout(() => abort.abort(), SESSION_MS);
+        executionStarted = true; approved = true;
         gateResolve();
         try {
           const result = await outcome;
           if (!observation || observation.classification !== 'SETTLED') throw fail('WALLET_SETTLEMENT_UNKNOWN');
           return { ...result, settlementVerification: 'FINALIZED_EXACT', observation: projectObservation(observation) };
         }
-        finally { clearTimeout(timeout); await dispose(); }
+        finally { await dispose(); }
       }, dispose, reconcile: () => this.reconcile({ intent, claim }) };
     } catch (error) { await dispose(); throw error; }
   }

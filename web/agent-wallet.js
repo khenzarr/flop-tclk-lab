@@ -147,7 +147,7 @@ export function createWalletController({ document, injectedWeb3 = {}, request, o
     if (signedRuns.has(run.id) && signedRuns.get(run.id) !== pending?.requestId) {
       await rejectSignature(pending, run); throw fail('WALLET_SECOND_SIGNATURE_REFUSED');
     }
-    if (!bindingValid(pending, run) || disposed || sessionEpoch !== epoch || !provider || Date.now() >= watch.deadline) {
+    if (!bindingValid(pending, run) || disposed || sessionEpoch !== epoch || !provider || watches.get(run.id) !== watch) {
       await rejectSignature(pending, run); throw fail('WALLET_PAYLOAD_CHANGED');
     }
     const previousSignature = signatureLane; let releaseSignature;
@@ -155,7 +155,7 @@ export function createWalletController({ document, injectedWeb3 = {}, request, o
     await previousSignature; signing = true;
     try {
       if (selecting || connectBusy) return;
-      if (!bindingValid(pending, run) || disposed || sessionEpoch !== epoch || !provider || Date.now() >= watch.deadline) {
+      if (!bindingValid(pending, run) || disposed || sessionEpoch !== epoch || !provider || watches.get(run.id) !== watch) {
         await rejectSignature(pending, run); throw fail('WALLET_PAYLOAD_CHANGED');
       }
       signedRuns.set(run.id, pending?.requestId);
@@ -163,11 +163,11 @@ export function createWalletController({ document, injectedWeb3 = {}, request, o
       const selectedProvider = provider;
       let stillAvailable = false;
       try { stillAvailable = (await listAccounts(selectedProvider)).some(item => item.address === extensionAddress); } catch { /* Missing account state never authorizes signing. */ }
-      if (!stillAvailable || disposed || sessionEpoch !== epoch) { await rejectSignature(pending, run); throw fail('WALLET_ACCOUNT_CHANGED'); }
+      if (!stillAvailable || disposed || sessionEpoch !== epoch || watches.get(run.id) !== watch) { await rejectSignature(pending, run); throw fail('WALLET_ACCOUNT_CHANGED'); }
       let signed; const payload = clone(pending.payload);
       try { signed = await selectedProvider.signer.signPayload(payload); }
       catch { await rejectSignature(pending, run); throw fail('WALLET_SIGNING_REFUSED'); }
-      if (disposed || sessionEpoch !== epoch || selectedProvider !== provider || !bindingValid(pending, run) || Date.now() >= watch.deadline
+      if (disposed || sessionEpoch !== epoch || selectedProvider !== provider || !bindingValid(pending, run) || watches.get(run.id) !== watch
         || stable(payload) !== stable(pending.payload)) {
         await rejectSignature(pending, run); throw fail('WALLET_ACCOUNT_CHANGED');
       }
@@ -176,8 +176,7 @@ export function createWalletController({ document, injectedWeb3 = {}, request, o
       }
       let stillAuthorized = false;
       try { stillAuthorized = (await listAccounts(selectedProvider)).some(item => item.address === extensionAddress); } catch { /* Revoked access never authorizes forwarding a signature. */ }
-      if (!stillAuthorized || disposed || sessionEpoch !== epoch || selectedProvider !== provider || !bindingValid(pending, run)
-        || Date.now() >= watch.deadline) {
+      if (!stillAuthorized || disposed || sessionEpoch !== epoch || selectedProvider !== provider || !bindingValid(pending, run) || watches.get(run.id) !== watch) {
         await rejectSignature(pending, run); throw fail('WALLET_ACCOUNT_CHANGED');
       }
       await request('walletSign', { id: run.id, requestId: pending.requestId, signature: signed.signature });
@@ -186,16 +185,14 @@ export function createWalletController({ document, injectedWeb3 = {}, request, o
   function schedule(run, watch) {
     if (disposed || watch.epoch !== epoch || !provider || watches.get(run.id) !== watch) return;
     if (TERMINAL.has(run.status)) { stopPolling(run.id); return; }
-    if (Date.now() >= watch.deadline) { stopPolling(run.id); onError(fail('WALLET_WAIT_LIMIT')); return; }
     watch.timer = setTimer(() => { watch.timer = null; return poll(run, watch); }, 1000);
   }
   async function poll(approved, watch) {
     const sessionEpoch = watch.epoch;
     if (disposed || epoch !== sessionEpoch || !provider || watches.get(approved.id) !== watch) return;
-    if (Date.now() >= watch.deadline) { stopPolling(approved.id); onError(fail('WALLET_WAIT_LIMIT')); return; }
     try {
       const value = await request('walletProgress', { id: approved.id });
-      if (disposed || epoch !== sessionEpoch || !provider) return;
+      if (disposed || epoch !== sessionEpoch || !provider || watches.get(approved.id) !== watch) return;
       const observed = value?.run ?? value;
       if (!plain(observed) || observed.id !== approved.id || observed.approvalHash !== approved.approvalHash
         || stable(observed.walletPlan) !== stable(approved.walletPlan)) {
@@ -206,6 +203,7 @@ export function createWalletController({ document, injectedWeb3 = {}, request, o
       if (pending) await signPending(pending, approved, watch);
       schedule(observed, watch);
     } catch (cause) {
+      if (disposed || epoch !== sessionEpoch || !provider || watches.get(approved.id) !== watch) return;
       stopPolling(approved.id); onError(fail(['WALLET_PAYLOAD_CHANGED', 'WALLET_ACCOUNT_CHANGED', 'WALLET_SIGNATURE_INVALID', 'WALLET_SIGNING_REFUSED', 'WALLET_SECOND_SIGNATURE_REFUSED'].includes(cause?.code)
         ? cause.code : 'WALLET_PROGRESS_UNAVAILABLE'));
     }
@@ -221,7 +219,7 @@ export function createWalletController({ document, injectedWeb3 = {}, request, o
       if (disposed || epoch !== currentEpoch) throw fail('WALLET_DISCONNECTED');
       if (result.id !== approved.id || result.approvalHash !== approved.approvalHash
         || stable(result.walletPlan) !== stable(approved.walletPlan)) throw fail('WALLET_APPROVAL_CHANGED');
-      acceptRun(result); const watch = { epoch: currentEpoch, deadline: Date.now() + 22 * 60 * 1000, timer: null };
+      acceptRun(result); const watch = { epoch: currentEpoch, timer: null };
       watches.set(result.id, watch); schedule(result, watch); return clone(result);
     } catch { throw error('WALLET_RUN_UNCONFIRMED'); }
   }
@@ -229,6 +227,12 @@ export function createWalletController({ document, injectedWeb3 = {}, request, o
     if (disposed || !value?.id) throw error('WALLET_RUN_REQUIRED');
     const result = await request('walletCancel', { id: value.id });
     stopPolling(value.id); return acceptRun(result);
+  }
+  async function stop(value) {
+    if (disposed || !value?.id) throw error('WALLET_RUN_REQUIRED');
+    stopPolling(value.id);
+    const result = await request('stop', { id: value.id });
+    return acceptRun(result);
   }
   async function reconcile(value) {
     if (disposed || !value?.id) throw error('WALLET_RUN_REQUIRED');
@@ -242,5 +246,5 @@ export function createWalletController({ document, injectedWeb3 = {}, request, o
     // Existing work stays auditable. Disconnecting is not cancellation, recovery or a refund.
   }
   function dispose() { disposed = true; ++epoch; stopPolling(); provider = null; signatureRequests.clear(); signedRuns.clear(); }
-  return { connect, select, prepare, run, cancel, reconcile, disconnect, dispose, view };
+  return { connect, select, prepare, run, cancel, stop, reconcile, disconnect, dispose, view };
 }

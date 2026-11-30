@@ -239,7 +239,6 @@ export function createAgentApp({ document, location, history, sessionStorage, fe
   async function request(action, body = {}) {
     if (!API_ACTIONS.has(action) || !isSession(state.session)) throw Object.assign(new Error(), { code: 'AGENT_SESSION_REQUIRED' });
     const response = await fetch(`/agent/api/${action}`, { method: 'POST', credentials: 'omit', redirect: 'error', cache: 'no-store',
-      ...(action === 'status' ? { signal: AbortSignal.timeout(15000) } : {}),
       headers: { Authorization: `Bearer ${state.session.token}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     let value; try { value = await response.json(); } catch { throw Object.assign(new Error(), { code: 'AGENT_RESPONSE_INVALID' }); }
     if (!response.ok) {
@@ -415,7 +414,7 @@ export function createAgentApp({ document, location, history, sessionStorage, fe
     byId('run-prompt').textContent = run.prompt ?? run.input ?? '';
     byId('approval-actions').hidden = run.status !== 'PREPARED' || !approve;
     byId('wallet-cancel-preview').hidden = run.funding !== 'wallet' || !['PREPARED', 'WALLET_PREPARING'].includes(run.status);
-    byId('active-actions').hidden = run.status !== 'SUBMITTING';
+    byId('active-actions').hidden = run.status !== 'SUBMITTING' && !(run.funding === 'wallet' && ['WALLET_RUNNING', 'WALLET_SIGNING'].includes(run.status));
     byId('run-output').hidden = typeof run.output !== 'string' || !run.output;
     byId('output-text').textContent = typeof run.output === 'string' ? run.output : '';
     byId('receipt-note').hidden = !['OUTPUT_RECEIVED', 'UNKNOWN', 'CANCELED', 'PAYMENT_REPORTED'].includes(run.status);
@@ -579,9 +578,11 @@ export function createAgentApp({ document, location, history, sessionStorage, fe
     });
     byId('edit-task').addEventListener('click', async () => { if (state.busy) return; if (state.prepared?.funding === 'wallet') { try { await wallet.cancel(state.prepared); } catch (error) { safeError(error); return; } } state.prepared = null; byId('approval-actions').hidden = true; renderStage(); updateControls(); byId('task-input').focus(); });
     byId('stop-run').addEventListener('click', async () => {
-      if (!state.activeId) return;
+      const walletRun = state.shownRun?.funding === 'wallet' ? state.shownRun : null;
+      const id = walletRun?.id ?? state.activeId;
+      if (!id) return;
       byId('stop-run').disabled = true;
-      try { const run = await request('stop', { id: state.activeId }); upsertRun(run); renderRun(run); message('Local waiting stopped. Payment status must be checked separately.'); }
+      try { const run = walletRun ? await wallet.stop(walletRun) : await request('stop', { id }); upsertRun(run); renderRun(run); message('Local waiting stopped. Payment status must be checked separately.'); }
       catch (error) { safeError(error); }
       finally { byId('stop-run').disabled = false; }
     });

@@ -35,6 +35,7 @@ async function harness({ rows = [{ address, name: 'Test account', seed: 'must ne
     }
     if (action === 'walletSign') return { accepted: true };
     if (action === 'walletCancel') return { ...record, status: 'CANCELED' };
+    if (action === 'stop') return { ...record, status: 'UNKNOWN', output: 'Verified fixture reply retained.', receiptStatus: 'verified' };
     if (action === 'walletReconcile') return { ...record, status: 'UNKNOWN' };
     if (action === 'walletDisconnect') return { connected: false };
     throw new Error('unexpected fixture request');
@@ -391,14 +392,71 @@ test('progress failures stop polling, terminal runs do not poll, and reconciliat
   assert.equal(terminal.frames.size, 0); terminal.controller.dispose();
 });
 
-test('the wait deadline stops all further progress reads and signatures after twenty-two minutes', async () => {
+test('explicit wallet stop clears its watch and retains the original unknown record without replaying work', async () => {
+  const h = await harness();
+  try {
+    await h.controller.connect('polkadot-js'); const running = await h.controller.run(original());
+    assert.equal(h.frames.size, 1);
+    const queued = [...h.frames.values()][0];
+    const stopped = await h.controller.stop(running);
+    assert.equal(stopped.id, running.id); assert.equal(stopped.approvalHash, running.approvalHash);
+    assert.deepEqual(stopped.walletPlan, running.walletPlan); assert.equal(stopped.status, 'UNKNOWN');
+    assert.equal(stopped.output, 'Verified fixture reply retained.'); assert.equal(stopped.receiptStatus, 'verified');
+    assert.deepEqual(h.controller.view().active, stopped); assert.equal(h.frames.size, 0);
+    assert.deepEqual(h.calls.filter(call => call.action === 'stop'), [{ action: 'stop', body: { id: running.id } }]);
+    await queued();
+    assert.equal(h.calls.filter(call => call.action === 'walletProgress').length, 0);
+    assert.equal(h.calls.filter(call => call.action === 'walletRun').length, 1);
+    assert.equal(h.calls.filter(call => ['walletSign', 'walletCancel', 'walletReconcile'].includes(call.action)).length, 0);
+    assert.equal(h.signatures.length, 0); assert.equal(h.errors.length, 0);
+    await assert.rejects(h.controller.run(original()), { code: 'RUN_ALREADY_ATTEMPTED' });
+    assert.equal(h.calls.filter(call => call.action === 'walletRun').length, 1);
+    assert.equal(h.frames.size, 0);
+  } finally { h.controller.dispose(); }
+});
+
+test('stopping while a wallet popup is open discards its late signature without restarting polling or work', async () => {
+  let release;
+  const h = await harness({ signWait: () => new Promise(resolve => { release = resolve; }) });
+  try {
+    await h.controller.connect('polkadot-js'); const running = await h.controller.run(original());
+    const polling = h.tick();
+    while (!release) await Promise.resolve();
+    const stopped = await h.controller.stop(running);
+    assert.equal(stopped.status, 'UNKNOWN'); assert.equal(h.frames.size, 0);
+    release({ signature }); await polling;
+    const forwarded = h.calls.filter(call => call.action === 'walletSign');
+    assert.ok(forwarded.length <= 1);
+    assert.ok(forwarded.every(call => call.body.rejected === true && !Object.hasOwn(call.body, 'signature')));
+    assert.equal(h.signatures.length, 1); assert.equal(h.frames.size, 0);
+    assert.deepEqual(h.controller.view().active, stopped);
+    assert.equal(h.calls.filter(call => call.action === 'stop').length, 1);
+    assert.equal(h.calls.filter(call => call.action === 'walletRun').length, 1);
+    assert.equal(h.calls.filter(call => ['walletCancel', 'walletReconcile'].includes(call.action)).length, 0);
+    assert.equal(h.errors.length, 0, 'the stopped popup must not replace the stop result with an account-change error');
+  } finally { release?.({ signature }); h.controller.dispose(); }
+});
+
+test('wallet progress continues beyond twenty-two minutes until explicit disconnect without repeating signatures or work', async () => {
   const clock = Date.now; let tick = clock(); Date.now = () => tick;
   const h = await harness();
   try {
-    await h.controller.connect('polkadot-js'); await h.controller.run(original()); tick += 22 * 60 * 1000;
+    await h.controller.connect('polkadot-js'); await h.controller.run(original()); tick += 23 * 60 * 1000;
     await h.tick();
-    assert.equal(h.frames.size, 0); assert.equal(h.signatures.length, 0);
-    assert.equal(h.calls.filter(item => item.action === 'walletProgress').length, 0);
-    assert.equal(h.errors.at(-1).code, 'WALLET_WAIT_LIMIT');
+    assert.equal(h.frames.size, 1); assert.equal(h.signatures.length, 1);
+    assert.equal(h.calls.filter(item => item.action === 'walletProgress').length, 1);
+    assert.equal(h.calls.filter(item => item.action === 'walletSign').length, 1);
+    tick += 24 * 60 * 60 * 1000; await h.tick();
+    assert.equal(h.frames.size, 1); assert.equal(h.signatures.length, 1);
+    assert.equal(h.calls.filter(item => item.action === 'walletProgress').length, 2);
+    assert.equal(h.calls.filter(item => item.action === 'walletSign').length, 1);
+    const queued = [...h.frames.values()][0];
+    await h.controller.disconnect(); await queued();
+    assert.equal(h.frames.size, 0); assert.equal(h.controller.view().connected, false);
+    assert.equal(h.calls.filter(item => item.action === 'walletProgress').length, 2);
+    assert.equal(h.calls.filter(item => item.action === 'walletRun').length, 1);
+    assert.equal(h.calls.filter(item => item.action === 'walletSign').length, 1);
+    assert.equal(h.calls.filter(item => item.action === 'walletCancel').length, 0);
+    assert.equal(h.errors.length, 0);
   } finally { Date.now = clock; h.controller.dispose(); }
 });

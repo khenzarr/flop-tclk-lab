@@ -234,6 +234,10 @@ export class WalletService {
         });
       } catch (error) {
         await this.update(body.id, run => {
+          // A local stop is durable; unwinding the aborted request must not
+          // replace it with a later signature refusal or downgrade finality.
+          if (run.errorCode === 'WALLET_EXECUTION_STOPPED'
+            || (run.settlementVerification === 'FINALIZED_EXACT' && ['COMPLETE', 'PAYMENT_REPORTED', 'REFUNDED'].includes(run.status))) return;
           const submitted = run.journal.some(item => item.kind === 'chain-submit' || item.kind === 'miner-post');
           run.status = submitted ? 'UNKNOWN' : 'REJECTED';
           const failure = classifyWalletFailure(error, submitted ? 'WALLET_RECOVERY_REQUIRED' : 'WALLET_EXECUTION_REFUSED');
@@ -316,6 +320,29 @@ export class WalletService {
       value.status = 'CANCELED';
     });
     await dispose(this.handles.get(body.id)); this.handles.delete(body.id); return walletView(run);
+  }
+  async stop(body) {
+    closed(body, ['id']);
+    const stored = await this.store.read(body.id);
+    if (stored.funding !== 'wallet') throw new Error('WALLET_ROUTE_REQUIRED');
+    if (!stored.walletAttempted) return this.cancel(body);
+    const handle = this.handles.get(body.id);
+    // Stopping a historical unresolved record does not change or replay it.
+    if (!handle) return walletView(stored);
+    await this.update(body.id, run => {
+      if (!['WALLET_RUNNING', 'WALLET_SIGNING'].includes(run.status)) return;
+      const submitted = run.journal.some(item => item.kind === 'chain-submit' || item.kind === 'miner-post');
+      run.status = submitted ? 'UNKNOWN' : 'REJECTED';
+      run.errorCode = 'WALLET_EXECUTION_STOPPED'; run.finishedAt = new Date(this.now()).toISOString();
+    });
+    const signing = this.signatures.get(body.id);
+    if (signing) {
+      clearTimeout(signing.timer); this.signatures.delete(body.id);
+      signing.reject(new Error('WALLET_EXECUTION_STOPPED'));
+    }
+    await dispose(handle);
+    if (this.handles.get(body.id) === handle) this.handles.delete(body.id);
+    return walletView(await this.store.read(body.id));
   }
   async reconcile(body) {
     closed(body, ['id']); const stored = await this.store.read(body.id);

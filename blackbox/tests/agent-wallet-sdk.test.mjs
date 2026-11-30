@@ -120,7 +120,7 @@ test('transient miner preflight failures retry only a read and prepare once afte
     try {
       assert.equal(h.counts.reads, 2); assert.equal(h.counts.prepares, 1); assert.equal(h.counts.saved.length, 1);
       assert.equal(prepared.plan.endpointReadiness, 'AUTH_CHALLENGE_ONLY');
-      assert.ok(h.counts.readOptions.every(value => value.timeoutMs === 30000 && value.signal instanceof AbortSignal));
+      assert.ok(h.counts.readOptions.every(value => value.timeoutMs === 0 && value.signal instanceof AbortSignal));
       assert.deepEqual(h.counts.hooks, []);
       assert.deepEqual([h.counts.signature, h.counts.broadcast, h.counts.posts], [0, 0, 0]);
     } finally { await prepared.dispose(); }
@@ -135,7 +135,7 @@ test('two transient probe failures retain a safe pre-escrow cause and never allo
       assert.equal(error.code ?? error.message, expected); return true;
     });
     assert.equal(h.counts.reads, 2); assert.equal(h.counts.prepares, 0); assert.deepEqual(h.counts.saved, []);
-    assert.ok(h.counts.readOptions.every(value => value.timeoutMs === 30000 && value.signal instanceof AbortSignal));
+    assert.ok(h.counts.readOptions.every(value => value.timeoutMs === 0 && value.signal instanceof AbortSignal));
     assert.deepEqual(h.counts.hooks, []);
     assert.deepEqual([h.counts.signature, h.counts.broadcast, h.counts.posts], [0, 0, 0]);
     assert.equal(h.counts.disconnect, 1);
