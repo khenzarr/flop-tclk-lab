@@ -11,7 +11,7 @@ const pendingFor = run => ({ id: run.id, requestId: 'signature-fixture-1', appro
     transactionVersion: '0x01', version: 4, tip: '0x00' } });
 
 async function harness({ rows = [{ address, name: 'Test account', seed: 'must never be returned' }], sources = ['polkadot-js'],
-  mutatePending, mutateProgress, signResult, signWait, progressError, terminal = false, normalizedAddress } = {}) {
+  mutatePending, mutateProgress, signResult, signWait, progressError, terminal = false, normalizedAddress, connectError } = {}) {
   const calls = []; const events = []; const errors = []; const signatures = []; const frames = new Map(); let next = 0; let accountRows = rows;
   let record = original(); let pending;
   const injectedWeb3 = Object.fromEntries(sources.map(source => [source, { enable: async name => {
@@ -22,7 +22,10 @@ async function harness({ rows = [{ address, name: 'Test account', seed: 'must ne
   } }]));
   const request = async (action, body) => {
     calls.push({ action, body: structuredClone(body) });
-    if (action === 'walletConnect') return { connected: true, account: { address: normalizedAddress ?? body.address, source: body.source, freeRaw: '2000000000000000000' } };
+    if (action === 'walletConnect') {
+      if (connectError) throw connectError;
+      return { connected: true, account: { address: normalizedAddress ?? body.address, source: body.source, freeRaw: '2000000000000000000' } };
+    }
     if (action === 'walletPrepare') return record;
     if (action === 'walletRun') { record = { ...record, status: terminal ? 'COMPLETE' : 'WALLET_SIGNING' }; return record; }
     if (action === 'walletProgress') {
@@ -51,6 +54,87 @@ test('wallet connect reads only public accounts and never starts a run or signat
   assert.deepEqual(h.calls.map(item => item.action), ['walletConnect']);
   assert.doesNotMatch(JSON.stringify(h.controller.view()), /seed|must never/);
   h.controller.dispose();
+});
+
+test('known account-read failures survive wallet connection without exposing private diagnostics', async () => {
+  for (const code of ['WALLET_NETWORK_UNAVAILABLE', 'WALLET_READ_TIMEOUT', 'WALLET_RUNTIME_UNSUPPORTED', 'WALLET_BUSY', 'PRIVATE_UNKNOWN_CODE']) {
+    const h = await harness({ connectError: Object.assign(new Error('PRIVATE_RPC_TOKEN /private/path'), { code }) });
+    try {
+      const expected = code === 'PRIVATE_UNKNOWN_CODE' ? 'WALLET_CONNECTION_REFUSED' : code;
+      await assert.rejects(h.controller.connect('polkadot-js'), { code: expected });
+      assert.equal(h.errors.at(-1).code, expected); assert.doesNotMatch(h.errors.at(-1).message, /PRIVATE_|private\/path/);
+      assert.equal(h.controller.view().connected, false); assert.equal(h.controller.view().account, null);
+      assert.equal(h.signatures.length, 0); assert.equal(h.frames.size, 0);
+      assert.deepEqual(h.calls.map(item => item.action), ['walletConnect']);
+    } finally { h.controller.dispose(); }
+  }
+});
+
+test('independent wallet runs keep separate watches and serialize only their extension popups', async () => {
+  const calls = []; const errors = []; const signatures = []; const frames = new Map(); let timerId = 0;
+  const first = { ...original(), id: 'agent-independent-first', approvalHash: 'c'.repeat(64),
+    walletPlan: { agentAddress: address, callHex: '0x01020305' } };
+  const second = { ...original(), id: 'agent-independent-second', approvalHash: 'd'.repeat(64),
+    walletPlan: { agentAddress: address, callHex: '0x01020306' } };
+  const records = new Map([first, second].map(run => [run.id, structuredClone(run)]));
+  const deferred = () => { let resolve; const promise = new Promise(accept => { resolve = accept; }); return { promise, resolve }; };
+  const firstEntered = deferred(); const secondEntered = deferred(); const releaseFirst = deferred(); const releaseSecond = deferred();
+  let openPopups = 0; let maxPopups = 0;
+  const injectedWeb3 = { talisman: { enable: async () => ({ accounts: { get: async () => [{ address }] },
+    signer: { signPayload: async payload => {
+      signatures.push(structuredClone(payload)); openPopups++; maxPopups = Math.max(maxPopups, openPopups);
+      try {
+        if (payload.method === first.walletPlan.callHex) { firstEntered.resolve(); await releaseFirst.promise; }
+        else { assert.equal(payload.method, second.walletPlan.callHex); secondEntered.resolve(); await releaseSecond.promise; }
+        return { signature };
+      } finally { openPopups--; }
+    } } }) } };
+  const controller = createWalletController({ injectedWeb3, onError: error => errors.push(error),
+    setTimer: (fn, delay) => { assert.equal(delay, 1000); frames.set(++timerId, fn); return timerId; }, clearTimer: id => frames.delete(id),
+    request: async (action, body) => {
+      calls.push({ action, body: structuredClone(body) });
+      if (action === 'walletConnect') return { connected: true, account: { address: body.address, source: body.source } };
+      const record = records.get(body.id); assert.ok(record, 'each request belongs to an existing independent run');
+      if (action === 'walletRun') { record.status = 'WALLET_SIGNING'; return structuredClone(record); }
+      if (action === 'walletProgress') {
+        if (record.status !== 'WALLET_SIGNING') return structuredClone(record);
+        const pending = { ...pendingFor(record), requestId: `signature-${record.id}` };
+        pending.payload.nonce = record.id === first.id ? '0x01' : '0x02';
+        return { ...structuredClone(record), pendingSignature: pending };
+      }
+      if (action === 'walletSign') {
+        assert.equal(body.rejected, undefined); assert.equal(body.signature, signature);
+        assert.equal(body.requestId, `signature-${record.id}`); record.status = 'WALLET_RUNNING'; return { accepted: true };
+      }
+      assert.fail(`Unexpected action ${action}`);
+    } });
+  const pump = () => Promise.all([...frames].map(([id, fn]) => { frames.delete(id); return fn(); }));
+  try {
+    await controller.connect('talisman'); await controller.run(first); await controller.run(second);
+    assert.equal(frames.size, 2); assert.equal(signatures.length, 0);
+    const polling = pump(); await firstEntered.promise; await new Promise(resolve => setImmediate(resolve));
+    assert.equal(signatures.length, 1); assert.equal(openPopups, 1); assert.equal(errors.length, 0);
+    assert.equal(calls.filter(item => item.action === 'walletProgress').length, 2);
+    releaseFirst.resolve(); await secondEntered.promise;
+    assert.equal(signatures.length, 2); assert.equal(openPopups, 1); assert.equal(maxPopups, 1);
+    assert.deepEqual(calls.filter(item => item.action === 'walletSign').map(item => item.body.id), [first.id]);
+    releaseSecond.resolve(); await polling;
+    assert.deepEqual(signatures.map(payload => payload.method), [first.walletPlan.callHex, second.walletPlan.callHex]);
+    assert.deepEqual(calls.filter(item => item.action === 'walletSign').map(item => item.body.id), [first.id, second.id]);
+    assert.equal(frames.size, 2);
+    records.get(first.id).status = 'COMPLETE'; await pump(); assert.equal(frames.size, 1);
+    const firstReads = calls.filter(item => item.action === 'walletProgress' && item.body.id === first.id).length;
+    const secondReads = calls.filter(item => item.action === 'walletProgress' && item.body.id === second.id).length;
+    await pump();
+    assert.equal(calls.filter(item => item.action === 'walletProgress' && item.body.id === first.id).length, firstReads);
+    assert.equal(calls.filter(item => item.action === 'walletProgress' && item.body.id === second.id).length, secondReads + 1);
+    records.get(second.id).status = 'COMPLETE'; await pump(); assert.equal(frames.size, 0);
+    assert.equal(signatures.length, 2); assert.equal(errors.length, 0);
+    for (const run of [first, second]) {
+      await assert.rejects(controller.run(run), { code: 'RUN_ALREADY_ATTEMPTED' });
+      assert.equal(calls.filter(item => item.action === 'walletRun' && item.body.id === run.id).length, 1);
+    }
+  } finally { releaseFirst.resolve(); releaseSecond.resolve(); controller.dispose(); }
 });
 
 test('multiple wallet providers or accounts require explicit selection and wrong networks are excluded', async () => {

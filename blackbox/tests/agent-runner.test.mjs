@@ -65,11 +65,13 @@ test('Agent duplicate Run submits once and preserves the original Stop controlle
   try {
     const prepared = await prepare(h); const running = h.service.run({ id: prepared.id }); await started.promise;
     await assert.rejects(() => h.service.run({ id: prepared.id }), /RUN_ALREADY_ATTEMPTED/);
-    assert.throws(() => h.service.configure({ apiKey: 'replacement-test-access' }), /RUN_IN_PROGRESS/);
+    assert.deepEqual(h.service.configure({ apiKey: 'replacement-test-access' }), { credentialConfigured: true });
+    h.service.configure({ apiKey: ACCESS });
     await h.service.stop({ id: prepared.id }); assert.equal(activeSignal.aborted, true);
     const result = await running;
     assert.equal(result.status, 'UNKNOWN'); assert.equal(result.postCalls, 1); assert.equal(result.automaticRetries, 0);
-    assert.equal(h.calls.post, 1); assert.equal((await h.service.status()).spendingFrozen, true);
+    assert.equal(h.calls.post, 1); assert.equal((await h.service.status()).spendingFrozen, false);
+    assert.equal((await h.service.status()).pendingPayments, 1);
   } finally { await cleanup(h); }
 });
 
@@ -110,20 +112,23 @@ test('default Agent has no daily cap across multiple approved runs or restart an
   } finally { await cleanup(h); }
 });
 
-test('Agent uncertain outcomes remain durable and block new spending after restart', async () => {
+test('Agent uncertain outcomes survive restart without blocking an independent run or replaying the old one', async () => {
   const h = await harness({ complete: () => { throw new Error('test lost response'); }, receipt: () => { throw new Error('test not found'); } });
   try {
     const first = await prepare(h); const result = await h.service.run({ id: first.id });
     assert.equal(result.status, 'UNKNOWN'); assert.equal(h.calls.post, 1);
     h.service = h.restart();
-    assert.equal((await h.service.status()).spendingFrozen, true);
-    await assert.rejects(() => prepare(h), /CHECK_PENDING_PAYMENT/);
+    const original = await readFile(join(h.root, 'agent', `${first.id}.json`), 'utf8');
+    assert.equal((await h.service.status()).spendingFrozen, false);
+    assert.equal((await h.service.status()).pendingPayments, 1);
+    const next = await prepare(h); assert.notEqual(next.id, first.id); await h.service.run({ id: next.id });
+    assert.equal(await readFile(join(h.root, 'agent', `${first.id}.json`), 'utf8'), original);
     await assert.rejects(() => h.service.run({ id: first.id }), /RUN_ALREADY_ATTEMPTED/);
-    assert.equal(h.calls.post, 1);
+    assert.equal(h.calls.post, 2); assert.equal((await h.service.status()).pendingPayments, 2);
   } finally { await cleanup(h); }
 });
 
-test('Agent a mismatched receipt cannot resolve or unfreeze uncertain paid work', async () => {
+test('Agent a mismatched receipt cannot resolve the original uncertain paid work', async () => {
   let mismatch = false;
   const h = await harness({ complete: () => { throw new Error('test lost response'); }, receipt: run => {
     if (!mismatch) throw new Error('test unavailable');
@@ -133,7 +138,7 @@ test('Agent a mismatched receipt cannot resolve or unfreeze uncertain paid work'
     const first = await prepare(h); await h.service.run({ id: first.id }); mismatch = true;
     await assert.rejects(() => h.service.reconcile({ id: first.id }), /RECEIPT_BINDING_MISMATCH/);
     assert.equal((await h.service.store.read(first.id)).status, 'UNKNOWN');
-    assert.equal((await h.service.status()).spendingFrozen, true); assert.equal(h.calls.post, 1);
+    assert.equal((await h.service.status()).spendingFrozen, false); assert.equal((await h.service.status()).pendingPayments, 1); assert.equal(h.calls.post, 1);
   } finally { await cleanup(h); }
 });
 

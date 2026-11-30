@@ -61,7 +61,6 @@ export function classifyWalletFailure(error, fallback = 'WALLET_EXECUTION_REFUSE
 const publicPlanFields = ['channelId', 'nonce', 'callHex', 'escrowRaw', 'feeEstimateRaw', 'feeAllowanceRaw', 'agentAddress',
   'miner', 'endpoint', 'model', 'modelHash', 'measuredRoot', 'decodePolicyHash', 'precision', 'maxDuration', 'genesisHash',
   'rpc', 'specVersion', 'accountNonce', 'promptSha256', 'finalizedBlock', 'minimumEscrowRaw', 'endpointReadiness'];
-const preparing = run => run.funding === 'wallet' && ['WALLET_PREPARING', 'PREPARED'].includes(run.status);
 const serialize = value => JSON.parse(JSON.stringify(value, (_key, item) => typeof item === 'bigint' ? item.toString()
   : item instanceof Uint8Array ? `0x${Buffer.from(item).toString('hex')}` : item));
 function closed(value, keys) {
@@ -91,13 +90,13 @@ export class WalletService {
   async connect(body) {
     closed(body, ['address', 'source']);
     if (typeof body.address !== 'string' || body.address.length > 80 || !['polkadot-js', 'talisman', 'subwallet-js'].includes(body.source)) throw new Error('WALLET_REQUEST_INVALID');
-    if ((await this.store.list()).some(run => pendingSpend(run) || preparing(run))) throw new Error('WALLET_BUSY');
     const generation = ++this.connectionGeneration;
-    const account = await (await this.sdk()).account(body.address);
+    let account;
+    try { account = await (await this.sdk()).account(body.address); }
+    catch (error) { throw new Error(classifyWalletFailure(error, 'WALLET_NETWORK_UNAVAILABLE').code, { cause: error }); }
     if (account.genesisHash !== TESTNET_GENESIS) throw new Error('WALLET_NETWORK_REFUSED');
     await this.store.transaction(async () => {
       if (generation !== this.connectionGeneration) throw new Error('WALLET_NOT_CONNECTED');
-      if ((await this.store.list()).some(run => pendingSpend(run) || preparing(run))) throw new Error('WALLET_BUSY');
       this.selected = { address: account.address, source: body.source, freeRaw: account.freeRaw, spendableRaw: account.spendableRaw,
         finalizedBlock: account.finalizedBlock, genesisHash: account.genesisHash, specVersion: account.specVersion };
     });
@@ -122,8 +121,6 @@ export class WalletService {
     const initial = await this.store.transaction(async () => {
       const runs = await this.store.list(); const old = runs.find(run => run.requestId === body.requestId);
       if (old) { if (old.funding !== 'wallet' || old.draftHash !== draftHash) throw new Error('TASK_ID_CONFLICT'); return { run: old, reused: true }; }
-      if (runs.some(pendingSpend)) throw new Error('CHECK_PENDING_PAYMENT');
-      if (runs.some(preparing)) throw new Error('WALLET_BUSY');
       const run = { id: `agent-${randomUUID()}`, requestId: body.requestId, funding: 'wallet', draftHash,
         task: body.task, input: body.input.trim(), prompt, model: body.model, maxCostFlop: body.maxCostFlop, feeAllowanceFlop: body.feeAllowanceFlop,
         status: 'WALLET_PREPARING', createdAt: new Date(this.now()).toISOString(),
@@ -184,8 +181,8 @@ export class WalletService {
       if (!handle || this.now() >= Date.parse(run.approvalExpiresAt)) {
         run.status = 'CANCELED'; run.errorCode = 'WALLET_PREVIEW_EXPIRED'; return;
       }
-      const runs = await this.store.list(); if (runs.some(pendingSpend)) throw new Error('CHECK_PENDING_PAYMENT');
       if (this.limit !== null) {
+        const runs = await this.store.list();
         const date = new Date(this.now()).toISOString().slice(0, 10);
         if (dailyHeld(runs, date) + flopRaw(run.maxCostFlop) + flopRaw(run.feeAllowanceFlop) > this.limit) throw new Error('DAILY_BUDGET_REACHED');
       }

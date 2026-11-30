@@ -54,6 +54,7 @@ The **Agent Runner runs locally**. The hosted Flight Recorder is a separate inte
 - Task input goes to the selected FLOP model. Remove secrets first; local run history is private working data.
 - The default run amount is **0.01 test FLOP**. There is **no local daily spending cap**; review and approve each run separately. In wallet mode, the amount is escrow: cooperative settlement pays the full amount, and chain fees are extra. The fee allowance checks estimates; it is not an on-chain fee cap. Gateway quotas, miner minimums and available balance still apply.
 - There are no automatic paid retries. A model answer, a payment record and airdrop credit are separate evidence. Connecting a wallet does not verify reward eligibility; the Runner does not connect a Technocore DID.
+- An unresolved earlier run stays in history and does not block a new independent run. Each new run has its own review, approval and payment; it does not resend or resolve the earlier operation.
 
 Access questions, payment recovery and current limitations are in the [Runner reference](docs/reference/AGENT_RUNNER_DETAILS.md).
 

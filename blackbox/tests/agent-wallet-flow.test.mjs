@@ -145,7 +145,7 @@ test('unknown submitted result reconciles read-only through the real controller 
     // UNKNOWN is persisted before asynchronous cleanup releases its live handle.
     // While it is still held, Check status correctly reads progress instead of opening another chain reader.
     await h.pump(() => h.service.wallet.handles.size === 0);
-    assert.equal((await h.service.status()).spendingFrozen, true);
+    assert.equal((await h.service.status()).spendingFrozen, false); assert.equal((await h.service.status()).pendingPayments, 1);
     const before = structuredClone(h.counts);
     const checked = await h.controller.reconcile(run);
     assert.equal(checked.status, 'UNKNOWN'); assert.equal(h.counts.reconcile, before.reconcile + 1);
@@ -155,7 +155,7 @@ test('unknown submitted result reconciles read-only through the real controller 
     const restarted = new AgentService({ root: h.root, walletAdapter: h.service.wallet.adapter,
       gateway: { async status() { return { ready: false, models: [] }; } } });
     assert.equal((await restarted.walletReconcile({ id: run.id })).status, 'UNKNOWN');
-    assert.equal((await restarted.status()).spendingFrozen, true);
+    assert.equal((await restarted.status()).spendingFrozen, false); assert.equal((await restarted.status()).pendingPayments, 1);
     assert.equal(h.counts.prepare, 1); assert.equal(h.counts.walletPrompts, 1); assert.equal(h.counts.chain, 1); assert.equal(h.counts.post, 5);
   } finally { await h.cleanup(); }
 });

@@ -79,7 +79,7 @@ Read **Model response**, then open **Run record** for the request and payment in
 | What you see | What it means / what to do |
 | --- | --- |
 | **Response received** | The model answer was saved. Payment status is separate. |
-| **Outcome unknown** | Do not resend. Open the existing record and select **Check status**. |
+| **Outcome unknown** | Open the existing record and select **Check status**. The original run is not resent. You can review and approve a new independent run with its own payment. |
 | Gateway reports settled | This is the gateway's report, not independent chain or reward verification. |
 | **Stop waiting** | Stops local waiting; it does not undo accepted work or guarantee a refund. |
 
@@ -92,7 +92,7 @@ Read **Model response**, then open **Run record** for the request and payment in
 | Port 8787 is in use | Use the instance you already opened, or close its terminal before restarting. |
 | FLOP connection unavailable | Wait and select **Refresh**. A valid key cannot make an unavailable gateway ready. |
 | Key expired or refused | Request help from the gateway issuer. New access is not guaranteed. |
-| Previous payment pending | Open that record in **My runs** and select **Check status**. |
+| Previous payment pending | Open that record in **My runs** and select **Check status**. It remains in history without blocking a new independent run. |
 
 There is **no local daily spending cap**. You still choose and approve the amount for every run; gateway quotas, miner minimum escrow and available balance still apply. The Runner does not connect a Technocore DID or claim an airdrop. [Limits and recovery details](reference/AGENT_RUNNER_DETAILS.md).
 

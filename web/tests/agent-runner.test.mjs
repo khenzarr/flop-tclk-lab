@@ -110,13 +110,16 @@ test('an uncertain request never retries and exposes only reconciliation', async
   assert.equal(h.calls.filter(item => item.path.endsWith('/run')).length, 1);
 });
 
-test('pending payment freezes new preparation and points to the existing history', async () => {
-  const h = await harness({ spendingFrozen: true, initialRuns: [{ ...baseRun, status: 'UNKNOWN' }] });
-  assert.equal(h.elements.get('prepare-task').disabled, true);
-  assert.match(h.elements.get('connection-copy').textContent, /uncertain record in My runs/);
+test('pending payment is advisory and does not block a separately reviewed new run', async () => {
+  const old = { ...baseRun, id: 'old-unknown', status: 'UNKNOWN' };
+  const h = await harness({ spendingFrozen: true, initialRuns: [old] });
+  assert.equal(h.elements.get('prepare-task').disabled, false);
+  assert.match(h.elements.get('connection-copy').textContent, /earlier run still needs a payment status check.*New runs remain available/);
   assert.equal(h.elements.get('daily-budget-note').textContent, 'No local daily cap. Review and approve each run.');
   await h.submit('task-form');
-  assert.equal(h.calls.filter(item => item.path.endsWith('/prepare')).length, 0);
+  assert.equal(h.calls.filter(item => item.path.endsWith('/prepare')).length, 1);
+  assert.equal(h.calls.filter(item => item.path.endsWith('/run')).length, 0);
+  assert.equal(old.status, 'UNKNOWN'); h.app.dispose();
 });
 
 test('gateway settled metadata is displayed without claiming chain finality or recovered output', async () => {
@@ -147,7 +150,7 @@ test('a recovered wallet payment shows finalized evidence without inventing a mo
 test('backend error codes become actionable English copy without exposing diagnostics', async () => {
   const h = await harness({ prepareError: 'CHECK_PENDING_PAYMENT' });
   await h.submit('task-form');
-  assert.match(h.elements.get('agent-message').textContent, /previous run has an unknown payment status/);
+  assert.match(h.elements.get('agent-message').textContent, /earlier run has an unknown payment status/);
   assert.doesNotMatch(h.elements.get('agent-message').textContent, /CHECK_PENDING_PAYMENT/);
 });
 
@@ -413,7 +416,7 @@ test('unknown wallet records never turn a pre-sign error label into proof that n
     walletPlan: {}, journal: [{ kind: 'chain-submit' }] };
   const h = await harness({ initialRuns: [unknown] });
   await h.elements.get('history-list').children[0].listeners.click();
-  assert.match(h.elements.get('run-explanation').textContent, /submission or miner request may have happened.*do not submit a replacement/);
+  assert.match(h.elements.get('run-explanation').textContent, /submission or miner request may have happened.*operation will not be resubmitted.*new run requires separate review/);
   assert.doesNotMatch(h.elements.get('run-explanation').textContent, /No new transaction was sent/);
   assert.equal(h.elements.get('reconcile-run').hidden, false); h.app.dispose();
 });
@@ -479,7 +482,7 @@ test('successful wallet selection preserves an unrelated payment error', async (
   assert.match(previous, /payment record did not match/); h.app.dispose();
 });
 
-test('changing wallet provider cannot bypass an active reviewed session', async () => {
+test('a prepared session does not block wallet reconnection or resubmit that session', async () => {
   const address = '5'.repeat(48); let enables = 0;
   const enabled = async () => { enables++; return { accounts: { get: async () => [{ address }] }, signer: { signPayload: async () => assert.fail('No signing') } }; };
   const h = await harness({ injectedWeb3: { talisman: { enable: enabled }, 'polkadot-js': { enable: enabled } },
@@ -494,8 +497,8 @@ test('changing wallet provider cannot bypass an active reviewed session', async 
   await h.submit('task-form');
   h.elements.get('wallet-provider').value = 'polkadot-js'; await h.elements.get('wallet-provider').listeners.change();
   await h.click('wallet-connect');
-  assert.equal(enables, 1); assert.equal(h.calls.filter(item => item.path.endsWith('/walletConnect')).length, 1);
-  assert.match(h.elements.get('agent-message').textContent, /Finish or cancel the existing preview/);
+  assert.equal(enables, 2); assert.equal(h.calls.filter(item => item.path.endsWith('/walletConnect')).length, 2);
+  assert.equal(h.elements.get('wallet-connect').textContent, 'Connected');
   assert.equal(h.calls.filter(item => /walletRun|walletSign/.test(item.path)).length, 0); h.app.dispose();
 });
 
@@ -648,6 +651,67 @@ test('an interrupted miner request preserves the unknown payment and displays it
   assert.match(facts, /Stored error code MINER_REQUEST_ABORTED/);
   assert.match(facts, /Wallet signature requests 1.*Chain submission attempts 1.*Miner HTTP attempts 0/);
   assert.equal(h.elements.get('reconcile-run').hidden, false); assert.equal(h.elements.get('approval-actions').hidden, true);
-  assert.equal(h.elements.get('prepare-task').disabled, true);
+  assert.equal(h.elements.get('prepare-task').disabled, false);
   assert.equal(interrupted.status, 'UNKNOWN'); assert.equal(h.calls.length, 1); h.app.dispose();
+});
+
+test('old wallet history does not block connection or a large independently reviewed amount', async () => {
+  const address = '5'.repeat(48); const old = { ...baseRun, id: 'old-wallet-run', funding: 'wallet', status: 'UNKNOWN' };
+  const h = await harness({ initialRuns: [old], spendingFrozen: true, injectedWeb3: {
+    talisman: { enable: async () => ({ accounts: { get: async () => [{ address }] }, signer: { signPayload: async () => assert.fail('Review never signs') } }) },
+  }, walletRequest: async (action, body) => {
+    if (action === 'walletConnect') return { connected: true, account: { address, source: body.source } };
+    if (action === 'walletPrepare') return { ...baseRun, ...body, id: 'new-wallet-run', funding: 'wallet' };
+    assert.fail('Review never executes work');
+  } });
+  await h.click('funding-wallet'); await h.click('wallet-connect');
+  h.elements.get('wallet-model').value = model; h.elements.get('max-cost').value = '1000000';
+  await h.submit('task-form');
+  assert.equal(h.calls.filter(item => item.path.endsWith('/walletConnect')).length, 1);
+  assert.equal(h.calls.find(item => item.path.endsWith('/walletPrepare')).body.maxCostFlop, '1000000');
+  assert.equal(h.elements.get('approval-actions').hidden, false); assert.equal(old.status, 'UNKNOWN');
+  assert.doesNotMatch(h.elements.get('connection-copy').textContent, /paused|blocked/); h.app.dispose();
+});
+
+test('wallet account-read errors retain their cause instead of appearing as extension rejection', async () => {
+  const address = '5'.repeat(48);
+  for (const [code, expected] of [['WALLET_NETWORK_UNAVAILABLE', /account or balance read is unavailable/], ['WALLET_READ_TIMEOUT', /required read timed out/]]) {
+    const h = await harness({ injectedWeb3: {
+      talisman: { enable: async () => ({ accounts: { get: async () => [{ address }] }, signer: { signPayload: async () => assert.fail('Connecting never signs') } }) },
+    }, walletRequest: async () => new Response(JSON.stringify({ code, message: 'PRIVATE_RPC_PATH' }), { status: 409 }) });
+    await h.click('funding-wallet'); await h.click('wallet-connect');
+    assert.match(h.elements.get('agent-message').textContent, expected);
+    assert.doesNotMatch(h.elements.get('agent-message').textContent, /connection was refused|PRIVATE_RPC/);
+    assert.equal(h.elements.get('wallet-connect').disabled, false); h.app.dispose();
+  }
+});
+
+test('background wallet progress leaves a new review and the selected run in view', async () => {
+  const realSet = globalThis.setTimeout; const realClear = globalThis.clearTimeout; const frames = new Map(); let timerId = 0;
+  globalThis.setTimeout = (fn, ms, ...args) => { if (ms !== 1000) return realSet(fn, ms, ...args); const id = { fixture: ++timerId }; frames.set(id, fn); return id; };
+  globalThis.clearTimeout = id => { if (!frames.delete(id)) realClear(id); };
+  const address = '5'.repeat(48); let release; let prepared = 0;
+  const one = { ...baseRun, id: 'first-run', funding: 'wallet', approvalHash: 'a'.repeat(64), walletPlan: { agentAddress: address, callHex: '0x0102' } };
+  const two = { ...one, id: 'second-run', approvalHash: 'b'.repeat(64), walletPlan: { agentAddress: address, callHex: '0x0304' } };
+  let h;
+  try {
+    h = await harness({ injectedWeb3: { talisman: { enable: async () => ({ accounts: { get: async () => [{ address }] }, signer: { signPayload: async () => assert.fail('No pending signatures') } }) } },
+      walletRequest: async (action, body) => {
+        if (action === 'walletConnect') return { connected: true, account: { address, source: body.source } };
+        if (action === 'walletPrepare') return ++prepared === 1 ? one : new Promise(resolve => { release = resolve; });
+        if (action === 'walletRun' || action === 'walletProgress') return { ...(body.id === one.id ? one : two), status: 'WALLET_RUNNING' };
+        assert.fail(`Unexpected ${action}`);
+      } });
+    const tickOld = async () => { const [id, fn] = frames.entries().next().value; frames.delete(id); await fn(); };
+    await h.click('funding-wallet'); await h.click('wallet-connect'); h.elements.get('wallet-model').value = model;
+    await h.submit('task-form'); await h.click('confirm-run');
+    const preparing = h.submit('task-form'); await tickOld();
+    assert.equal(h.elements.get('result-title').textContent, 'Checking your review.');
+    release(two); await preparing; await tickOld();
+    assert.equal(h.elements.get('result-title').textContent, 'One final check.'); assert.equal(h.elements.get('approval-actions').hidden, false);
+    await h.click('confirm-run'); await tickOld();
+    const facts = h.elements.get('record-facts').children.flatMap(row => row.children.map(node => node.textContent)).join(' ');
+    assert.match(facts, /second-run/); assert.doesNotMatch(facts, /first-run/);
+    assert.equal(h.calls.filter(item => item.path.endsWith('/walletRun')).length, 2);
+  } finally { h?.app.dispose(); globalThis.setTimeout = realSet; globalThis.clearTimeout = realClear; }
 });

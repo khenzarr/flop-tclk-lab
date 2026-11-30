@@ -4,6 +4,10 @@ const HEX = /^0x(?:[0-9a-fA-F]{2})+$/;
 const SIGNATURE = /^0x(?:[0-9a-fA-F]{128}|[0-9a-fA-F]{130}|[0-9a-fA-F]{132})$/;
 const TERMINAL = new Set(['COMPLETE', 'REFUNDED', 'UNKNOWN', 'REJECTED', 'CANCELED', 'FAILED', 'PAYMENT_REPORTED', 'OUTPUT_RECEIVED']);
 const PROVIDERS = new Set(['polkadot-js', 'talisman', 'subwallet-js']);
+const CONNECTION_CODES = new Set(['WALLET_DISCONNECTED', 'WALLET_PROVIDER_UNSUPPORTED', 'WALLET_ACCOUNT_REQUIRED',
+  'WALLET_ACCOUNT_INVALID', 'WALLET_NETWORK_UNAVAILABLE', 'WALLET_RUNTIME_UNSUPPORTED', 'WALLET_NETWORK_REFUSED',
+  'NETWORK_IDENTITY_UNVERIFIED', 'WALLET_READ_TIMEOUT', 'WALLET_FINALITY_STALE', 'LOCAL_STATE_BUSY',
+  'WALLET_REQUEST_INVALID', 'WALLET_RESPONSE_INVALID', 'WALLET_BUSY', 'WALLET_SDK_PIN_MISMATCH']);
 const PAYLOAD_FIELDS = new Set(['address', 'assetId', 'blockHash', 'blockNumber', 'era', 'genesisHash', 'metadataHash',
   'method', 'mode', 'nonce', 'signedExtensions', 'specVersion', 'tip', 'transactionVersion', 'version', 'withSignedTransaction']);
 const fail = code => Object.assign(new Error(code), { code });
@@ -17,14 +21,19 @@ const stable = value => JSON.stringify(value, (_key, item) => plain(item)
 export function createWalletController({ document, injectedWeb3 = {}, request, onChange = () => {}, onError = () => {},
   setTimer = setTimeout, clearTimer = clearTimeout }) {
   let provider = null; let source = null; let address = null; let extensionAddress = null; let account = null;
-  let accounts = []; let active = null; let timer = null; let disposed = false; let epoch = 0; let connectBusy = false; let selecting = false;
-  let deadline = 0;
+  let accounts = []; let active = null; let disposed = false; let epoch = 0; let connectBusy = false; let selecting = false; let signing = false;
+  let signatureLane = Promise.resolve();
+  const watches = new Map();
   const attempts = new Set(); const signatureRequests = new Map(); const signedRuns = new Map();
   const providers = () => Object.keys(injectedWeb3).filter(id => PROVIDERS.has(id)
     && typeof injectedWeb3[id]?.enable === 'function').map(id => ({ id, name: id }));
   const notify = (type, value) => onChange({ type, value: clone(value) });
   const error = code => { const value = fail(code); onError(value); return value; };
-  const stopPolling = () => { if (timer !== null) clearTimer(timer); timer = null; };
+  const stopPolling = id => {
+    for (const [runId, watch] of watches) if (id === undefined || id === runId) {
+      if (watch.timer !== null) clearTimer(watch.timer); watches.delete(runId);
+    }
+  };
   const view = () => ({ connected: Boolean(provider), source, address, selectedAddress: extensionAddress, accounts: clone(accounts), account: clone(account),
     active: clone(active), providers: providers() });
   const emitAccount = () => notify('account', view());
@@ -49,7 +58,7 @@ export function createWalletController({ document, injectedWeb3 = {}, request, o
     return result;
   };
   async function select(selected) {
-    if (disposed || selecting || !provider || active && !TERMINAL.has(active.status)) throw error('WALLET_BUSY');
+    if (disposed || selecting || signing || !provider) throw error('WALLET_BUSY');
     const item = accounts.find(row => row.address === selected);
     if (!item) throw error('WALLET_ACCOUNT_REQUIRED');
     const currentEpoch = epoch; selecting = true;
@@ -64,7 +73,7 @@ export function createWalletController({ document, injectedWeb3 = {}, request, o
     } finally { selecting = false; }
   }
   async function connect(selectedSource) {
-    if (disposed || connectBusy || active && !TERMINAL.has(active.status)) throw error('WALLET_BUSY');
+    if (disposed || connectBusy || selecting || signing) throw error('WALLET_BUSY');
     const choices = providers();
     const selected = selectedSource ?? document?.getElementById?.('wallet-provider')?.value ?? (choices.length === 1 ? choices[0].id : null);
     if (!selected || !choices.some(item => item.id === selected)) throw error(choices.length ? 'WALLET_PROVIDER_REQUIRED' : 'WALLET_EXTENSION_REQUIRED');
@@ -81,12 +90,12 @@ export function createWalletController({ document, injectedWeb3 = {}, request, o
       return view();
     } catch (cause) {
       if (epoch === currentEpoch) { provider = null; source = null; address = null; extensionAddress = null; account = null; accounts = []; emitAccount(); }
-      throw error(['WALLET_DISCONNECTED', 'WALLET_PROVIDER_UNSUPPORTED', 'WALLET_ACCOUNT_REQUIRED'].includes(cause?.code) ? cause.code : 'WALLET_CONNECTION_REFUSED');
+      throw error(CONNECTION_CODES.has(cause?.code) ? cause.code : 'WALLET_CONNECTION_REFUSED');
     } finally { connectBusy = false; }
   }
   async function prepare(draft) {
     if (disposed || !provider || !address) throw error('WALLET_ACCOUNT_REQUIRED');
-    if (active && !TERMINAL.has(active.status) && active.status !== 'PREPARED') throw error('WALLET_BUSY');
+    if (connectBusy || selecting) throw error('WALLET_BUSY');
     const currentEpoch = epoch;
     const value = await request('walletPrepare', clone(draft));
     if (disposed || epoch !== currentEpoch) throw fail('WALLET_DISCONNECTED');
@@ -107,7 +116,9 @@ export function createWalletController({ document, injectedWeb3 = {}, request, o
       try { await request('walletSign', { id: run.id, requestId: pending.requestId, rejected: true }); } catch { /* Refusal does not authorize another attempt. */ }
     }
   }
-  async function signPending(pending, run, sessionEpoch) {
+  async function signPending(pending, run, watch) {
+    if (selecting || connectBusy) return;
+    const sessionEpoch = watch.epoch;
     const key = `${run.id}:${pending?.requestId}`;
     const fingerprint = stable(pending);
     if (signatureRequests.has(key)) {
@@ -117,41 +128,52 @@ export function createWalletController({ document, injectedWeb3 = {}, request, o
     if (signedRuns.has(run.id) && signedRuns.get(run.id) !== pending?.requestId) {
       await rejectSignature(pending, run); throw fail('WALLET_SECOND_SIGNATURE_REFUSED');
     }
-    signedRuns.set(run.id, pending?.requestId);
-    signatureRequests.set(key, fingerprint);
-    if (!bindingValid(pending, run) || disposed || sessionEpoch !== epoch || !provider || Date.now() >= deadline) {
+    if (!bindingValid(pending, run) || disposed || sessionEpoch !== epoch || !provider || Date.now() >= watch.deadline) {
       await rejectSignature(pending, run); throw fail('WALLET_PAYLOAD_CHANGED');
     }
-    const selectedProvider = provider;
-    let stillAvailable = false;
-    try { stillAvailable = (await listAccounts(selectedProvider)).some(item => item.address === extensionAddress); } catch { /* Missing account state never authorizes signing. */ }
-    if (!stillAvailable || disposed || sessionEpoch !== epoch) { await rejectSignature(pending, run); throw fail('WALLET_ACCOUNT_CHANGED'); }
-    let signed; const payload = clone(pending.payload);
-    try { signed = await selectedProvider.signer.signPayload(payload); }
-    catch { await rejectSignature(pending, run); throw fail('WALLET_SIGNING_REFUSED'); }
-    if (disposed || sessionEpoch !== epoch || selectedProvider !== provider || !bindingValid(pending, run) || Date.now() >= deadline
-      || stable(payload) !== stable(pending.payload)) {
-      await rejectSignature(pending, run); throw fail('WALLET_ACCOUNT_CHANGED');
-    }
-    if (!plain(signed) || Object.hasOwn(signed, 'signedTransaction') || !SIGNATURE.test(signed.signature ?? '')) {
-      await rejectSignature(pending, run); throw fail('WALLET_SIGNATURE_INVALID');
-    }
-    let stillAuthorized = false;
-    try { stillAuthorized = (await listAccounts(selectedProvider)).some(item => item.address === extensionAddress); } catch { /* Revoked access never authorizes forwarding a signature. */ }
-    if (!stillAuthorized || disposed || sessionEpoch !== epoch || selectedProvider !== provider || !bindingValid(pending, run)
-      || Date.now() >= deadline) {
-      await rejectSignature(pending, run); throw fail('WALLET_ACCOUNT_CHANGED');
-    }
-    await request('walletSign', { id: run.id, requestId: pending.requestId, signature: signed.signature });
+    const previousSignature = signatureLane; let releaseSignature;
+    signatureLane = new Promise(resolve => { releaseSignature = resolve; });
+    await previousSignature; signing = true;
+    try {
+      if (selecting || connectBusy) return;
+      if (!bindingValid(pending, run) || disposed || sessionEpoch !== epoch || !provider || Date.now() >= watch.deadline) {
+        await rejectSignature(pending, run); throw fail('WALLET_PAYLOAD_CHANGED');
+      }
+      signedRuns.set(run.id, pending?.requestId);
+      signatureRequests.set(key, fingerprint);
+      const selectedProvider = provider;
+      let stillAvailable = false;
+      try { stillAvailable = (await listAccounts(selectedProvider)).some(item => item.address === extensionAddress); } catch { /* Missing account state never authorizes signing. */ }
+      if (!stillAvailable || disposed || sessionEpoch !== epoch) { await rejectSignature(pending, run); throw fail('WALLET_ACCOUNT_CHANGED'); }
+      let signed; const payload = clone(pending.payload);
+      try { signed = await selectedProvider.signer.signPayload(payload); }
+      catch { await rejectSignature(pending, run); throw fail('WALLET_SIGNING_REFUSED'); }
+      if (disposed || sessionEpoch !== epoch || selectedProvider !== provider || !bindingValid(pending, run) || Date.now() >= watch.deadline
+        || stable(payload) !== stable(pending.payload)) {
+        await rejectSignature(pending, run); throw fail('WALLET_ACCOUNT_CHANGED');
+      }
+      if (!plain(signed) || Object.hasOwn(signed, 'signedTransaction') || !SIGNATURE.test(signed.signature ?? '')) {
+        await rejectSignature(pending, run); throw fail('WALLET_SIGNATURE_INVALID');
+      }
+      let stillAuthorized = false;
+      try { stillAuthorized = (await listAccounts(selectedProvider)).some(item => item.address === extensionAddress); } catch { /* Revoked access never authorizes forwarding a signature. */ }
+      if (!stillAuthorized || disposed || sessionEpoch !== epoch || selectedProvider !== provider || !bindingValid(pending, run)
+        || Date.now() >= watch.deadline) {
+        await rejectSignature(pending, run); throw fail('WALLET_ACCOUNT_CHANGED');
+      }
+      await request('walletSign', { id: run.id, requestId: pending.requestId, signature: signed.signature });
+    } finally { signing = false; releaseSignature(); }
   }
-  function schedule(run, sessionEpoch) {
-    if (disposed || sessionEpoch !== epoch || !provider || TERMINAL.has(run.status)) return;
-    if (Date.now() >= deadline) { onError(fail('WALLET_WAIT_LIMIT')); return; }
-    timer = setTimer(() => { timer = null; return poll(run, sessionEpoch); }, 1000);
+  function schedule(run, watch) {
+    if (disposed || watch.epoch !== epoch || !provider || watches.get(run.id) !== watch) return;
+    if (TERMINAL.has(run.status)) { stopPolling(run.id); return; }
+    if (Date.now() >= watch.deadline) { stopPolling(run.id); onError(fail('WALLET_WAIT_LIMIT')); return; }
+    watch.timer = setTimer(() => { watch.timer = null; return poll(run, watch); }, 1000);
   }
-  async function poll(approved, sessionEpoch) {
-    if (disposed || epoch !== sessionEpoch || !provider) return;
-    if (Date.now() >= deadline) { stopPolling(); onError(fail('WALLET_WAIT_LIMIT')); return; }
+  async function poll(approved, watch) {
+    const sessionEpoch = watch.epoch;
+    if (disposed || epoch !== sessionEpoch || !provider || watches.get(approved.id) !== watch) return;
+    if (Date.now() >= watch.deadline) { stopPolling(approved.id); onError(fail('WALLET_WAIT_LIMIT')); return; }
     try {
       const value = await request('walletProgress', { id: approved.id });
       if (disposed || epoch !== sessionEpoch || !provider) return;
@@ -162,30 +184,32 @@ export function createWalletController({ document, injectedWeb3 = {}, request, o
       }
       acceptRun(observed);
       const pending = value.pendingSignature;
-      if (pending) await signPending(pending, approved, sessionEpoch);
-      schedule(active, sessionEpoch);
+      if (pending) await signPending(pending, approved, watch);
+      schedule(observed, watch);
     } catch (cause) {
-      stopPolling(); onError(fail(['WALLET_PAYLOAD_CHANGED', 'WALLET_ACCOUNT_CHANGED', 'WALLET_SIGNATURE_INVALID', 'WALLET_SIGNING_REFUSED', 'WALLET_SECOND_SIGNATURE_REFUSED'].includes(cause?.code)
+      stopPolling(approved.id); onError(fail(['WALLET_PAYLOAD_CHANGED', 'WALLET_ACCOUNT_CHANGED', 'WALLET_SIGNATURE_INVALID', 'WALLET_SIGNING_REFUSED', 'WALLET_SECOND_SIGNATURE_REFUSED'].includes(cause?.code)
         ? cause.code : 'WALLET_PROGRESS_UNAVAILABLE'));
     }
   }
   async function run(value) {
     if (disposed || !provider || !address) throw error('WALLET_ACCOUNT_REQUIRED');
     if (!plain(value) || typeof value.id !== 'string' || !value.approvalHash || value.walletPlan?.agentAddress !== address) throw error('WALLET_APPROVAL_CHANGED');
-    if (attempts.has(value.id)) throw error('RUN_ALREADY_ATTEMPTED');
-    attempts.add(value.id); stopPolling(); const currentEpoch = epoch; const approved = clone(value);
+    if (attempts.has(value.id) || value.status !== 'PREPARED') throw error('RUN_ALREADY_ATTEMPTED');
+    if (connectBusy || selecting) throw error('WALLET_BUSY');
+    attempts.add(value.id); stopPolling(value.id); const currentEpoch = epoch; const approved = clone(value);
     try {
       const result = await request('walletRun', { id: approved.id, approvalHash: approved.approvalHash });
       if (disposed || epoch !== currentEpoch) throw fail('WALLET_DISCONNECTED');
       if (result.id !== approved.id || result.approvalHash !== approved.approvalHash
         || stable(result.walletPlan) !== stable(approved.walletPlan)) throw fail('WALLET_APPROVAL_CHANGED');
-      acceptRun(result); deadline = Date.now() + 22 * 60 * 1000; schedule(active, currentEpoch); return clone(active);
+      acceptRun(result); const watch = { epoch: currentEpoch, deadline: Date.now() + 22 * 60 * 1000, timer: null };
+      watches.set(result.id, watch); schedule(result, watch); return clone(result);
     } catch { throw error('WALLET_RUN_UNCONFIRMED'); }
   }
   async function cancel(value) {
     if (disposed || !value?.id) throw error('WALLET_RUN_REQUIRED');
     const result = await request('walletCancel', { id: value.id });
-    if (active?.id === value.id) stopPolling(); return acceptRun(result);
+    stopPolling(value.id); return acceptRun(result);
   }
   async function reconcile(value) {
     if (disposed || !value?.id) throw error('WALLET_RUN_REQUIRED');

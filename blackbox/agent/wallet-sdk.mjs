@@ -10,6 +10,17 @@ const hex32 = /^0x[0-9a-f]{64}$/i;
 const decimal = /^(?:0|[1-9][0-9]*)$/;
 const sha = value => createHash('sha256').update(value).digest('hex');
 const fail = code => Object.assign(new Error(code), { code });
+const accountSubmissions = new Map();
+async function submitForAccount(address, action) {
+  // Separate runs may progress together; sequence the account's nonce-consuming
+  // sign/send step so two approved previews cannot replace each other's nonce.
+  const previous = accountSubmissions.get(address) ?? Promise.resolve();
+  let release; const current = new Promise(resolve => { release = resolve; });
+  accountSubmissions.set(address, current);
+  await previous;
+  try { return await action(); }
+  finally { release(); if (accountSubmissions.get(address) === current) accountSubmissions.delete(address); }
+}
 const bytes = value => typeof value === 'string' ? Uint8Array.from(Buffer.from(value.replace(/^0x/, ''), 'hex'))
   : value instanceof Uint8Array ? value : value?.toU8a?.(true);
 const hex = value => typeof value === 'string' ? value.toLowerCase() : `0x${Buffer.from(bytes(value)).toString('hex')}`;
@@ -182,7 +193,7 @@ export class WalletSdkAdapter {
           assertActive(); await hooks.saveVerified(receipt, settlement); claim = settlement; verifiedReceipt = receipt; verificationPending = false;
         } };
       const rt = await bounded(sdk.createDirectSessionRuntime(options));
-      rt.chain = new sdk.ComputeChannelChainClient({ submit: async (pallet, method, args) => {
+      rt.chain = new sdk.ComputeChannelChainClient({ submit: (pallet, method, args) => submitForAccount(agentAddress, async () => {
         assertActive();
         if (pallet !== 'computeChannel' || method !== 'forceOpen' || chainSubmitted || walletSigned) throw fail('WALLET_AUTOMATIC_RECOVERY_REFUSED');
         const tx = api.tx[pallet][method](...args);
@@ -232,7 +243,7 @@ export class WalletSdkAdapter {
         const result = await sdk.watchTransaction(tx, { address: agentAddress, signer: external },
           { api, alreadySigned: true, waitForFinality: true, timeoutMs: 120000 });
         return { txHash: result.txHash.toHex(), events: sdk.mapChainEvents(result.events), blockHash: result.status.asFinalized.toHex() };
-      } });
+      }) });
       rt.pause = async () => { assertActive(); await bounded(new Promise(resolve => setTimeout(resolve, 1000)), 1500); assertActive(); };
       let challenge;
       const signedHeaders = (id, key) => (method, path, body) => {

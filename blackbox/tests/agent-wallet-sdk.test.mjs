@@ -139,11 +139,37 @@ test('explicit execution verifies the exact external signature then submits exac
   assert.equal(h.counts.broadcast, 1);
 });
 
+test('an independent transaction consuming the prepared nonce refuses the stale preview before signing', async () => {
+  const h = harness(); const prepared = await h.adapter.prepare(draft, h.hooks);
+  assert.equal(prepared.plan.accountNonce, '7');
+  h.api.rpc.system.accountNextIndex = async () => val(8);
+  await assert.rejects(prepared.execute(), error => error.code === 'WALLET_ACCOUNT_NONCE_CHANGED');
+  assert.equal(prepared.plan.accountNonce, '7'); assert.deepEqual(h.counts.hooks, []);
+  assert.equal(h.counts.signature + h.counts.broadcast + h.counts.posts, 0);
+  await assert.rejects(prepared.execute(), error => error.code === 'WALLET_RUN_ALREADY_ATTEMPTED');
+  assert.equal(h.counts.signature + h.counts.broadcast + h.counts.posts, 0);
+});
+
 test('a different-wallet signature cannot broadcast the prepared call', async () => {
   const h = harness({ badSignature: true }); const prepared = await h.adapter.prepare(draft, h.hooks);
   await assert.rejects(() => prepared.execute(), /WALLET_SIGNATURE_INVALID/);
   assert.equal(h.counts.signature, 1); assert.equal(h.counts.broadcast, 0);
   assert.deepEqual(h.counts.hooks, ['wallet-sign']);
+});
+
+test('independent same-account submissions recheck the consumed nonce before the next wallet prompt', async () => {
+  const first = harness(); const second = harness(); let release; let entered;
+  const waiting = new Promise(resolve => { entered = resolve; }); const gate = new Promise(resolve => { release = resolve; });
+  const originalWatch = first.sdk.watchTransaction;
+  first.sdk.watchTransaction = async (...args) => { entered(); await gate; second.api.rpc.system.accountNextIndex = async () => val(8); return originalWatch(...args); };
+  const a = await first.adapter.prepare(draft, first.hooks); const b = await second.adapter.prepare(draft, second.hooks);
+  const one = assert.rejects(a.execute(), /FIXTURE_DONE_AFTER_ONE_CHAIN_CALL/);
+  await waiting; const two = assert.rejects(b.execute(), error => error.code === 'WALLET_ACCOUNT_NONCE_CHANGED');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(first.counts.signature, 1); assert.equal(second.counts.signature, 0);
+  release(); await Promise.all([one, two]);
+  assert.equal(first.counts.broadcast, 1); assert.equal(second.counts.broadcast + second.counts.posts, 0);
+  assert.equal(b.plan.accountNonce, '7');
 });
 
 test('a mortal transaction expiring while the wallet prompt is pending is never broadcast or replaced', async () => {

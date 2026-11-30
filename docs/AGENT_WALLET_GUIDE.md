@@ -79,11 +79,11 @@ Read **Model response**, then open **Run record** or **My runs**.
 | --- | --- |
 | **Complete** | The result and the exact cooperative settlement were matched in finalized Testnet history. Reward credit is still unverified. |
 | **Payment finalized · output unavailable** | Payment was matched in finalized history, but the answer was not recovered. The task is not run again. |
-| **Outcome unknown** | Do not resend or open a replacement session. Open the existing record and select **Check status**. New spending stays paused. |
+| **Outcome unknown** | Open the existing record and select **Check status**. The original operation cannot be resubmitted. You can separately review and approve a new independent session with its own payment. |
 | **Refund finalized** | An exact refund event was found in finalized history. Chain fees may still have been spent. The Runner did not initiate a refund automatically. |
 | **Stop waiting** / disconnect | Stops local waiting or account connection; it does not undo submitted work, close escrow or guarantee a refund. |
 
-**Check status is read-only.** This preview has no automatic timeout, refund or force-settlement transaction. If the cooperative flow cannot finish, recovery may require a separately reviewed official tool and an explicit human action. Do not edit local records or retry a transaction to bypass an uncertain outcome. The read-only history scan is bounded; an old session may remain unresolved here even if later recovery happened elsewhere.
+**Check status is read-only.** This preview has no automatic timeout, refund or force-settlement transaction. If the cooperative flow cannot finish, recovery may require a separately reviewed official tool and an explicit human action. A new independent run does not resolve, refund or rewrite the uncertain operation; both records remain in history. The read-only history scan is bounded; an old session may remain unresolved here even if later recovery happened elsewhere.
 
 ## If you get stuck
 
@@ -97,7 +97,7 @@ Read **Model response**, then open **Run record** or **My runs**.
 | Testnet runtime unsupported | Wait for a reviewed SDK update. Do not bypass the runtime or genesis guard. |
 | Finalized head stale or unverifiable | Check the Testnet RPC and local clock. Approval is refused while a safe transaction lifetime cannot be established; do not bypass the check. |
 | Account changed after review | Cancel the unsigned preview and prepare again for the intended account. |
-| Pending payment after a restart | Keep the existing record and use **Check status**. Do not delete history or resend. |
+| Pending payment after a restart | Keep the existing record and use **Check status**. A new independent session has its own approval and payment; it does not resend or settle the old one. |
 
 ## What this does and does not prove
 

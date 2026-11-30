@@ -86,6 +86,36 @@ test('known wallet codes survive bounded SDK cause and AggregateError wrappers w
   assert.doesNotMatch(JSON.stringify(classifyWalletFailure(aggregate)), /PRIVATE_/);
 });
 
+test('wallet connection reports the safe account-read cause instead of a generic extension refusal', async () => {
+  const h = await harness();
+  try {
+    for (const [failure, code] of [[new Error('PRIVATE_RPC_UNREACHABLE'), 'WALLET_NETWORK_UNAVAILABLE'],
+      [new Error('PRIVATE_WRAPPER', { cause: new Error('WALLET_READ_TIMEOUT') }), 'WALLET_READ_TIMEOUT']]) {
+      h.adapter.account = async () => { throw failure; };
+      await assert.rejects(h.wallet.connect({ address, source: 'talisman' }), error => { assert.equal(error.message, code); return true; });
+    }
+    assert.equal(h.calls.signature + h.calls.chain + h.calls.post, 0);
+    assert.doesNotMatch(JSON.stringify(await h.service.status()), /PRIVATE_RPC|PRIVATE_WRAPPER/);
+  } finally { await h.cleanup(); }
+});
+
+test('distinct wallet previews coexist and a failed new run leaves the existing unknown run unchanged', async () => {
+  const options = { failAfterChain: true }; const h = await harness(options);
+  try {
+    const old = await h.wallet.prepare(draft()); await approve(h, old);
+    const original = JSON.stringify(await h.service.store.read(old.id));
+    options.executeError = new Error('WALLET_MINER_NOT_READY');
+    const [first, second] = await Promise.all([h.wallet.prepare(draft()), h.wallet.prepare(draft())]);
+    assert.notEqual(first.id, second.id); assert.equal(first.status, 'PREPARED'); assert.equal(second.status, 'PREPARED');
+    await h.wallet.run({ id: first.id, approvalHash: first.approvalHash });
+    await until(() => h.wallet.progress({ id: first.id }), value => value.status === 'REJECTED');
+    assert.equal((await h.service.store.read(second.id)).status, 'PREPARED');
+    assert.equal(JSON.stringify(await h.service.store.read(old.id)), original);
+    assert.equal(h.calls.signature, 1); assert.equal(h.calls.chain, 1); assert.equal(h.calls.post, 0);
+    await h.wallet.cancel({ id: second.id });
+  } finally { await h.cleanup(); }
+});
+
 test('classification terminates on cycles and ignores getters, unknown strings and over-deep causes', () => {
   let touched = 0; const cyclic = {}; Object.defineProperty(cyclic, 'cause', { value: cyclic });
   for (const name of ['message', 'code', 'errors', 'stack']) Object.defineProperty(cyclic, name, { get() { touched++; throw new Error('PRIVATE_GETTER'); } });
@@ -135,7 +165,7 @@ test('a wrapped cause after submission stays UNKNOWN with its existing journal a
     assert.equal(unknown.status, 'UNKNOWN'); assert.equal(unknown.errorCode, 'WALLET_RUNTIME_CHANGED');
     assert.equal(unknown.journal.filter(item => item.kind === 'chain-submit').length, 1);
     assert.equal(h.calls.signature, 1); assert.equal(h.calls.chain, 1); assert.equal(h.calls.post, 0);
-    assert.equal((await h.service.status()).spendingFrozen, true);
+    assert.equal((await h.service.status()).spendingFrozen, false); assert.equal((await h.service.status()).pendingPayments, 1);
     assert.doesNotMatch(JSON.stringify(unknown), /PRIVATE_|cause|stack/);
   } finally { await h.cleanup(); }
 });
@@ -236,21 +266,30 @@ test('wrong approval, changed stored plan and expiry all refuse before any walle
   } finally { await h.cleanup(); }
 });
 
-test('unknown submitted wallet work survives restart and freezes gateway and wallet replacement spending', async () => {
-  const h = await harness({ failAfterChain: true });
+test('unknown wallet work survives reconnect and restart without blocking independent gateway or wallet runs', async () => {
+  const options = { failAfterChain: true }; const h = await harness(options);
   try {
     const run = await h.wallet.prepare(draft()); const unknown = await approve(h, run);
     assert.equal(unknown.status, 'UNKNOWN'); assert.equal(unknown.errorCode, 'WALLET_RECOVERY_REQUIRED');
-    assert.equal((await h.service.status()).spendingFrozen, true);
+    const original = JSON.stringify(await h.service.store.read(run.id));
+    assert.equal((await h.service.status()).spendingFrozen, false); assert.equal((await h.service.status()).pendingPayments, 1);
     h.service.configure({ apiKey: 'fixture-only-key' });
-    await assert.rejects(h.service.prepare(draft()), /CHECK_PENDING_PAYMENT/);
-    await assert.rejects(h.wallet.prepare(draft()), /CHECK_PENDING_PAYMENT/);
+    const gatewayPreview = await h.service.prepare(draft()); assert.equal(gatewayPreview.status, 'PREPARED');
+    await h.wallet.disconnect({}); await h.wallet.connect({ address, source: 'talisman' });
+    const next = await h.wallet.prepare(draft()); assert.notEqual(next.id, run.id);
+    options.failAfterChain = false; assert.equal((await approve(h, next)).status, 'COMPLETE');
+    assert.equal(JSON.stringify(await h.service.store.read(run.id)), original);
+    await assert.rejects(h.wallet.run({ id: run.id, approvalHash: run.approvalHash }), /RUN_ALREADY_ATTEMPTED/);
     const restarted = h.restart(); const checked = await restarted.reconcile({ id: run.id });
-    assert.equal(checked.status, 'UNKNOWN'); assert.equal(h.calls.chain, 1); assert.equal(h.calls.post, 0);
+    assert.equal(checked.status, 'UNKNOWN'); assert.equal(h.calls.chain, 2); assert.equal(h.calls.post, 5);
+    await restarted.connect({ address, source: 'talisman' });
+    const third = await restarted.prepare(draft()); assert.equal(third.status, 'PREPARED');
+    assert.equal(JSON.stringify(await h.service.store.read(run.id)), original);
+    await restarted.cancel({ id: third.id });
   } finally { await h.cleanup(); }
 });
 
-test('bare closed or unknown event evidence never unlocks spending, exact refund may', async () => {
+test('bare closed or unknown evidence never resolves the original record, exact refund may', async () => {
   const h = await harness({ failAfterChain: true, observation: { kind: 'CLOSED', settlementVerification: 'FINALIZED_EXACT' } });
   try {
     const run = await h.wallet.prepare(draft()); await approve(h, run);
@@ -341,7 +380,7 @@ test('restart cannot resume an unsigned preview or allocate its replacement auto
   } finally { await h.cleanup(); }
 });
 
-test('late account read cannot undo disconnect or replace an account while its preview is active', async () => {
+test('late account read cannot undo disconnect and changing accounts preserves another account preview', async () => {
   const h = await harness();
   try {
     let finish; h.adapter.account = () => new Promise(resolve => { finish = resolve; });
@@ -350,8 +389,11 @@ test('late account read cannot undo disconnect or replace an account while its p
     await assert.rejects(connecting, /WALLET_NOT_CONNECTED/); assert.equal(h.wallet.connection().connected, false);
     h.wallet.selected = { address, source: 'talisman' };
     finish = null; const second = h.wallet.connect({ address: miner, source: 'talisman' }); await until(async () => typeof finish, value => value === 'function');
-    const run = await h.wallet.prepare(draft()); finish({ address: miner, genesisHash: TESTNET_GENESIS });
-    await assert.rejects(second, /WALLET_BUSY/); assert.equal(h.wallet.selected.address, address);
+    const run = await h.wallet.prepare(draft()); const original = JSON.stringify(await h.service.store.read(run.id));
+    finish({ address: miner, genesisHash: TESTNET_GENESIS }); await second; assert.equal(h.wallet.selected.address, miner);
+    assert.equal(JSON.stringify(await h.service.store.read(run.id)), original);
+    await assert.rejects(h.wallet.run({ id: run.id, approvalHash: run.approvalHash }), /WALLET_NOT_CONNECTED/);
+    assert.equal(h.calls.signature + h.calls.chain + h.calls.post, 0);
     await h.wallet.cancel({ id: run.id });
   } finally { await h.cleanup(); }
 });

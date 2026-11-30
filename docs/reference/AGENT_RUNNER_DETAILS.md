@@ -36,12 +36,12 @@ Cooperative settlement pays the full approved escrow, including protocol burn. C
 - Gateway credential quotas, miner minimum escrow, chain fees and available wallet balance remain separate requirements. Removing the local daily cap does not change them or authorize a background run.
 - The approved per-request cap is also sent to the gateway.
 - There are no automatic paid retries or background inference loops.
-- An uncertain request blocks replacement work until its original receipt is reconciled. Do not edit local records to bypass this.
+- An uncertain request remains in history without blocking a new independent run. Each new run requires its own review and approval and can incur a separate payment; it does not retry, refund or resolve the original operation.
 - **Check status** reads the original gateway receipt or finalized wallet-channel history; it does not resend inference.
 - After a restart, reconnect the original gateway key to inspect an existing request. A different key is not treated as the same authority.
 - **Stop waiting** aborts local waiting, not accepted gateway work; it does not guarantee a refund.
 - An unsigned wallet preview does not survive a Runner restart as executable approval. Cancel it, then explicitly prepare a new one. A signed or submitted uncertain session must instead retain its original record.
-- Wallet reconciliation accepts only an exact finalized settlement or refund match. A closed channel alone is insufficient; missing or out-of-window evidence stays unknown and blocks replacement work.
+- Wallet reconciliation accepts only an exact finalized settlement or refund match. A closed channel alone is insufficient; missing or out-of-window evidence stays unknown while new independent runs remain available.
 - This preview does not initiate timeout, refund or force-settlement transactions. Additional on-chain recovery requires separate human review and tooling; there is no automatic retry.
 
 ## What each record proves
@@ -54,7 +54,7 @@ Cooperative settlement pays the full approved escrow, including protocol burn. C
 | Wallet payment finalized, output unavailable | The exact payment was recovered from finalized history, but no answer was recovered. Inference completion is not claimed and the session is not resent. |
 | Refund finalized | An exact finalized refund match was retained. The Runner did not initiate a refund automatically. |
 | Payment reported, output unavailable | A terminal payment report was retained, but the answer was not recovered. The job is not resent. |
-| Outcome unknown | Work may have happened. Keep the existing record and reconcile it. |
+| Outcome unknown | Work may have happened. Keep the existing record and reconcile it. A new independent run does not change this outcome. |
 | Reward credit unverified | No participant-owned reward attribution has been established. |
 
 ## Identity, wallet and rewards

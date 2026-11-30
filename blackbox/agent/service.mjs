@@ -15,14 +15,13 @@ export class AgentService {
   }
   configure({ apiKey }) {
     if (typeof apiKey !== 'string' || !/^[\x21-\x7e]{8,4096}$/.test(apiKey)) throw new Error('ACCESS_KEY_INVALID');
-    if (this.controllers.size) throw new Error('RUN_IN_PROGRESS');
     this.#key = apiKey; return { credentialConfigured: true };
   }
   async status() {
     const gateway = await this.gateway.status(); const runs = await this.store.list();
     return { network: 'FLOP Testnet', phase: 'NOT_VERIFIED', credentialConfigured: Boolean(this.#key),
       gateway: { ready: gateway.ready, reason: gateway.reason }, models: gateway.models,
-      dailyLimitFlop: this.dailyLimitFlop, spendingFrozen: runs.some(pending),
+      dailyLimitFlop: this.dailyLimitFlop, spendingFrozen: false, pendingPayments: runs.filter(pending).length,
       wallet: this.wallet.connection(),
       runs: runs.slice(0, 50).map(run => this.view(run)) };
   }
@@ -45,7 +44,6 @@ export class AgentService {
     return this.store.transaction(async () => {
       const runs = await this.store.list(); const old = runs.find(run => run.requestId === requestId);
       if (old) { if (old.draftHash !== draftHash || old.credentialHash !== hash(this.#key)) throw new Error('TASK_ID_CONFLICT'); return this.view(old); }
-      if (runs.some(pending)) throw new Error('CHECK_PENDING_PAYMENT');
       const run = { id: `agent-${randomUUID()}`, requestId, draftHash, task, input: input.trim(), prompt, model, maxCostFlop,
         credentialHash: hash(this.#key), gateway: TESTNET_GATEWAY, genesisHash: TESTNET_GENESIS, body,
         status: 'PREPARED', receiptStatus: 'UNVERIFIED', rewardStatus: 'NOT_VERIFIED', settlementVerification: 'NOT_CHAIN_VERIFIED',
@@ -72,8 +70,8 @@ export class AgentService {
           || value.body.max_cost_flop !== Number(value.maxCostFlop) || value.gateway !== TESTNET_GATEWAY
           || value.genesisHash !== TESTNET_GENESIS) throw new Error('PREVIEW_CHANGED');
         if (!readiness.models.some(model => model.id === value.model)) throw new Error('MODEL_UNAVAILABLE');
-        const runs = await this.store.list(); if (runs.some(pending)) throw new Error('CHECK_PENDING_PAYMENT');
         if (this.dailyLimit !== null) {
+          const runs = await this.store.list();
           const date = new Date(this.now()).toISOString().slice(0, 10);
           if (dailyHeld(runs, date) + raw(value.maxCostFlop) > this.dailyLimit) throw new Error('DAILY_BUDGET_REACHED');
         }
