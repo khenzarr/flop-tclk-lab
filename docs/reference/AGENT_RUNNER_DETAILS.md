@@ -27,6 +27,8 @@ The local server uses the official `@flop-labs/sdk@0.14.0` with a fixed Testnet 
 
 Connecting and preparing are read-only. A preview binds the selected account, miner, endpoint, prompt, model, channel and amounts. Explicit confirmation releases one exact wallet signature request and at most one opening transaction submission. No additional chain-signing request or automatic recovery transaction is permitted. Public miner requests are restricted to the session protocol paths and journaled before delivery.
 
+Preparation checks finalized calibrated capacity and model data plus the endpoint's authentication challenge. These checks do not establish miner acceptance or completed paid inference. Wallet mode uses force-open: the miner must acknowledge the channel before `/session/open` or a turn is requested. `PendingAck` means that acknowledgement has not happened; `Open` establishes acknowledgement, not inference completion or payment. Capacity can change after a successful preview, and worker admission or signing may still be unavailable. The [official offer flow](https://docs.flop.network/docs/send-to-specific-miner) requires a matching miner-signed offer instead; fresh offers add admission evidence but do not guarantee a completed session. This preview does not automatically change opening paths.
+
 Cooperative settlement pays the full approved escrow, including protocol burn. Chain fees are extra. The fee allowance is a local check of estimates before signing and submission, **not an on-chain cap on the actual fee**. Account reserve is also protected during preparation.
 
 ## Spending and recovery
@@ -42,6 +44,8 @@ Cooperative settlement pays the full approved escrow, including protocol burn. C
 - **Stop waiting** aborts local waiting, not accepted gateway work; it does not guarantee a refund.
 - An unsigned wallet preview does not survive a Runner restart as executable approval. Cancel it, then explicitly prepare a new one. A signed or submitted uncertain session must instead retain its original record.
 - Wallet reconciliation accepts only an exact finalized settlement or refund match. A closed channel alone is insufficient; missing or out-of-window evidence stays unknown while new independent runs remain available.
+- An unresolved wallet observation records only the matching channel, observed state, finalized block and bounded history result. `PendingAck` or `Open` is an observation at that block, not a terminal payment outcome. `Closed` or `MISSING` alone also cannot prove settlement or refund. The UI keeps the run `UNKNOWN` until an exact terminal event is matched.
+- `WALLET_MINER_ACK_TIMEOUT` means the miner did not acknowledge before the deadline and the Runner sent no inference request. It does not mean escrow was refunded; inspect the original payment record. The Runner sends no automatic refund or replacement session.
 - This preview does not initiate timeout, refund or force-settlement transactions. Additional on-chain recovery requires separate human review and tooling; there is no automatic retry.
 
 ## What each record proves

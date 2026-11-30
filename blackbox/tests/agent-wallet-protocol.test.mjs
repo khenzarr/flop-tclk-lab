@@ -36,7 +36,7 @@ function fixturePair(seed) {
     sign: payload => `0x${Buffer.from([1, ...crypto.sr25519Sign(payload, pair)]).toString('hex')}` };
 }
 
-function protocolHarness({ corruptReceipt = false, postFailure, malformedOpen = false } = {}) {
+function protocolHarness({ corruptReceipt = false, postFailure, malformedOpen = false, pendingAck = false } = {}) {
   const funding = fixturePair(71); const miner = fixturePair(72);
   const enclave = cc.SessionKey.fromSeed(new Uint8Array(32).fill(73));
   const identity = { requestedSlug: 'fixture/model', registryModel: 'Fixture', registryVersion: '1',
@@ -45,7 +45,7 @@ function protocolHarness({ corruptReceipt = false, postFailure, malformedOpen = 
   const identityWire = { ...identity, modelHash: hex(identity.modelHash), measuredRoot: hex(identity.measuredRoot),
     decodePolicyHash: hex(identity.decodePolicyHash) };
   const counts = { signatures: 0, broadcasts: 0, disconnects: 0, posts: [], authRequests: [], writes: [], saved: [], timeline: [],
-    failedBodyReads: 0, failedBodyCancels: 0 };
+    failedBodyReads: 0, failedBodyCancels: 0, snapshots: 0, publicProbes: 0 };
   const seenAuthNonces = new Set();
   const encodedPayload = new Uint8Array(300).fill(19);
   let privateIntent; let agentKey; let host; let settledClaim; let generatedReceipt;
@@ -99,8 +99,8 @@ function protocolHarness({ corruptReceipt = false, postFailure, malformedOpen = 
     createDirectSessionRuntime: async () => ({
       agentAddress: funding.address, genesisHash: raw(TESTNET_GENESIS), maxDuration: 1200n, basePerTurn: 1n,
       resolveIdentity: async () => identity, minerCalibrated: async () => true,
-      snapshot: async () => ({ block: 100n, channel: {
-        state: 'Open', miner: miner.address, agentKey, enclaveKey: enclave.publicKey,
+      snapshot: async () => ({ block: pendingAck && ++counts.snapshots > 1 ? 121n : 100n, channel: {
+        state: pendingAck ? 'PendingAck' : 'Open', miner: miner.address, agentKey, enclaveKey: pendingAck ? new Uint8Array(32) : enclave.publicKey,
         ...identity, escrow: 2000n, openedAt: 100n, authoredOpenedAt: 100n, maxDuration: 1200n,
         snapshotCap: 1000000n, currentCap: 1000000n, pricePerGn: 1n,
       } }),
@@ -112,6 +112,7 @@ function protocolHarness({ corruptReceipt = false, postFailure, malformedOpen = 
     const path = new URL(url).pathname; const method = request.method ?? 'GET'; const headers = new Headers(request.headers);
     if (method === 'GET' && !headers.has('x-flop-signature')) {
       assert.equal(path, '/session/info');
+      counts.publicProbes++;
       return new Response('', { status: 401, headers: { 'x-flop-session-challenge': challenge } });
     }
     assert.equal(access.allowPost, true);
@@ -225,6 +226,24 @@ test('the real SDK rejects a corrupted enclave receipt without ACK, close or aut
   assert.equal(h.counts.saved.length, 0); assert.equal(h.counts.signatures, 1); assert.equal(h.counts.broadcasts, 1);
   assert.equal(h.counts.writes.filter(value => value.kind === 'chain-submit').length, 1);
   assert.equal(h.counts.disconnects, 1);
+});
+
+test('a force-open that remains PendingAck reports its acknowledgement deadline without starting a miner session', { timeout: 15000 }, async t => {
+  const h = protocolHarness({ pendingAck: true }); const prepared = await h.adapter.prepare(h.draft, h.hooks);
+  t.after(() => prepared.dispose());
+  assert.equal(h.counts.signatures, 0); assert.equal(h.counts.broadcasts, 0);
+  await assert.rejects(prepared.execute(), error => {
+    assert.deepEqual(official.computeChannel.getDirectSessionDiagnostics(error), {
+      version: 1, failure: { stage: 'acknowledgement', code: 'ACK_TIMEOUT' },
+      recovery: { stage: 'expire_force_open', code: 'UNCLASSIFIED', outcome: 'unknown' },
+    });
+    assert.deepEqual(classifyWalletFailure(error), { code: 'WALLET_MINER_ACK_TIMEOUT' }); return true;
+  });
+  assert.ok(h.counts.snapshots >= 3, 'the finalized observations cross the force-open acknowledgement deadline');
+  assert.equal(h.counts.publicProbes, 1); assert.deepEqual(h.counts.authRequests, []); assert.deepEqual(h.counts.posts, []);
+  assert.equal(h.counts.saved.length, 0); assert.equal(h.counts.signatures, 1); assert.equal(h.counts.broadcasts, 1);
+  assert.deepEqual(h.counts.writes.map(value => value.kind), ['wallet-sign', 'chain-submit']);
+  await assert.rejects(prepared.execute(), /WALLET_RUN_ALREADY_ATTEMPTED/); assert.equal(h.counts.broadcasts, 1);
 });
 
 test('the real SDK retains safe miner HTTP refusal details without reading error bodies or replaying paid work', { timeout: 15000 }, async t => {

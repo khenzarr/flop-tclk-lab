@@ -86,6 +86,44 @@ test('known wallet codes survive bounded SDK cause and AggregateError wrappers w
   assert.doesNotMatch(JSON.stringify(classifyWalletFailure(aggregate)), /PRIVATE_/);
 });
 
+test('typed SDK acknowledgement timeout diagnostics outrank blocked recovery without exposing diagnostic data', () => {
+  const diagnostics = { version: 1, failure: { stage: 'acknowledgement', code: 'ACK_TIMEOUT', privateState: 'PRIVATE_SEED' },
+    recovery: { stage: 'expire_force_open', code: 'UNCLASSIFIED', outcome: 'unknown' }, privateState: 'PRIVATE_SESSION' };
+  const sdk = Object.assign(new Error('PRIVATE_CHANNEL'), { name: 'DirectSessionError', diagnostics,
+    cause: new AggregateError([new Error('PRIVATE_ACK'), new Error('WALLET_AUTOMATIC_RECOVERY_REFUSED')]) });
+  assert.deepEqual(classifyWalletFailure(sdk), { code: 'WALLET_MINER_ACK_TIMEOUT' });
+  assert.deepEqual(classifyWalletFailure(new Error('PRIVATE_OUTER', { cause: sdk })), { code: 'WALLET_MINER_ACK_TIMEOUT' });
+  assert.doesNotMatch(JSON.stringify(classifyWalletFailure(sdk)), /PRIVATE_|diagnostics|recovery|failure/);
+});
+
+test('malformed, inherited and accessor SDK acknowledgement diagnostics are ignored without invoking getters', () => {
+  const valid = () => ({ version: 1, failure: { stage: 'acknowledgement', code: 'ACK_TIMEOUT' },
+    recovery: { stage: 'inspect_finalized', code: 'UNCLASSIFIED', outcome: 'unknown' } });
+  const wrap = diagnostics => Object.assign(new Error('PRIVATE_WRAPPER'), { name: 'DirectSessionError', diagnostics,
+    cause: new Error('WALLET_AUTOMATIC_RECOVERY_REFUSED') });
+  for (const mutate of [value => { value.version = '1'; }, value => { value.failure.stage = 'session'; },
+    value => { value.failure.code = 'ACK_TIMEOUT PRIVATE_SEED'; }, value => { value.recovery.stage = 'PRIVATE_STAGE'; },
+    value => { value.recovery.code = 'PRIVATE_CODE'; }, value => { value.recovery.outcome = 'PRIVATE_OUTCOME'; },
+    value => { delete value.recovery; }]) {
+    const value = valid(); mutate(value);
+    assert.deepEqual(classifyWalletFailure(wrap(value)), { code: 'WALLET_AUTOMATIC_RECOVERY_REFUSED' });
+  }
+  const inherited = wrap(valid()); delete inherited.diagnostics; Object.setPrototypeOf(inherited, { diagnostics: valid() });
+  assert.deepEqual(classifyWalletFailure(inherited), { code: 'WALLET_AUTOMATIC_RECOVERY_REFUSED' });
+  const unnamed = wrap(valid()); delete unnamed.name;
+  assert.deepEqual(classifyWalletFailure(unnamed), { code: 'WALLET_AUTOMATIC_RECOVERY_REFUSED' });
+  let touched = 0;
+  for (const target of ['diagnostics', 'version', 'failure', 'failure-stage', 'recovery', 'recovery-code']) {
+    const diagnostics = valid(); const error = wrap(diagnostics);
+    const owner = target === 'diagnostics' ? error : target.startsWith('failure-') ? diagnostics.failure
+      : target.startsWith('recovery-') ? diagnostics.recovery : diagnostics;
+    const key = target.includes('-') ? target.split('-')[1] : target;
+    Object.defineProperty(owner, key, { get() { touched++; throw new Error('PRIVATE_GETTER'); } });
+    assert.deepEqual(classifyWalletFailure(error), { code: 'WALLET_AUTOMATIC_RECOVERY_REFUSED' });
+  }
+  assert.equal(touched, 0);
+});
+
 test('wallet connection reports the safe account-read cause instead of a generic extension refusal', async () => {
   const h = await harness();
   try {
@@ -441,4 +479,54 @@ test('cancel while preparation is pending preserves CANCELED after its late resu
     await assert.rejects(pending, /WALLET_PREVIEW_EXPIRED/);
     assert.equal((await h.service.store.read(run.id)).status, 'CANCELED'); assert.equal(h.calls.chain + h.calls.post, 0);
   } finally { release(); await h.cleanup(); }
+});
+
+test('read-only channel observations retain UNKNOWN and cannot invent payment or expose private fields', async () => {
+  const h = await harness({ failAfterChain: true });
+  try {
+    const run = await h.wallet.prepare(draft()); await approve(h, run);
+    const journal = JSON.stringify((await h.service.store.read(run.id)).journal);
+    for (const [index, channelState] of ['PendingAck', 'Open', 'Closed', 'MISSING'].entries()) {
+      h.adapter.reconcile = async () => ({ kind: 'UNKNOWN', settlementVerification: 'NOT_VERIFIED', channelId: run.walletPlan.channelId,
+        channelState, finalizedBlock: String(100 + index), reason: 'EXACT_TERMINAL_EVENT_NOT_OBSERVED', privateState: 'PRIVATE_SEED' });
+      const result = await h.restart().reconcile({ id: run.id });
+      assert.equal(result.status, 'UNKNOWN'); assert.equal(result.observation.channelState, channelState);
+      assert.equal(result.observation.finalizedBlock, String(100 + index)); assert.equal(result.settlementVerification, 'NOT_CHAIN_VERIFIED');
+      assert.equal(JSON.stringify(result.journal), journal); assert.doesNotMatch(JSON.stringify(result), /PRIVATE_|privateState/);
+    }
+    assert.deepEqual([h.calls.signature, h.calls.chain, h.calls.post], [1, 1, 0]);
+    assert.equal((await h.service.status()).spendingFrozen, false);
+  } finally { await h.cleanup(); }
+});
+
+test('mismatched, malformed and older channel observations cannot replace retained evidence', async () => {
+  const h = await harness({ failAfterChain: true });
+  try {
+    const run = await h.wallet.prepare(draft()); await approve(h, run);
+    const valid = { kind: 'UNKNOWN', settlementVerification: 'NOT_VERIFIED', channelId: run.walletPlan.channelId,
+      channelState: 'PendingAck', finalizedBlock: '200', reason: 'EXACT_TERMINAL_EVENT_NOT_OBSERVED' };
+    h.adapter.reconcile = async () => valid; await h.restart().reconcile({ id: run.id });
+    for (const changes of [{ channelId: `0x${'91'.repeat(32)}` }, { channelState: 'PRIVATE_SEED' }, { finalizedBlock: '01' },
+      { finalizedBlock: '9'.repeat(21) }, { finalizedBlock: '199' }, { reason: 'PRIVATE_RESPONSE' }, { settlementVerification: 'FINALIZED_EXACT' }]) {
+      h.adapter.reconcile = async () => ({ ...valid, ...changes });
+      assert.deepEqual((await h.restart().reconcile({ id: run.id })).observation, valid);
+    }
+  } finally { await h.cleanup(); }
+});
+
+test('a late pending observation cannot downgrade a concurrent finalized refund', async () => {
+  const h = await harness({ failAfterChain: true }); let release;
+  try {
+    const run = await h.wallet.prepare(draft()); await approve(h, run);
+    h.adapter.reconcile = () => new Promise(resolve => { release = resolve; });
+    const oldRead = h.restart().reconcile({ id: run.id });
+    await until(async () => Boolean(release), Boolean);
+    const refund = { kind: 'REFUNDED', settlementVerification: 'FINALIZED_EXACT', channelId: run.walletPlan.channelId, finalizedBlock: '201' };
+    h.adapter.reconcile = async () => refund; await h.restart().reconcile({ id: run.id });
+    release({ kind: 'UNKNOWN', settlementVerification: 'NOT_VERIFIED', channelId: run.walletPlan.channelId,
+      channelState: 'Open', finalizedBlock: '200', reason: 'EXACT_TERMINAL_EVENT_NOT_OBSERVED' });
+    const result = await oldRead;
+    assert.equal(result.status, 'REFUNDED'); assert.equal(result.settlementVerification, 'FINALIZED_EXACT'); assert.deepEqual(result.observation, refund);
+    assert.deepEqual([h.calls.signature, h.calls.chain, h.calls.post], [1, 1, 0]);
+  } finally { await h.cleanup(); }
 });

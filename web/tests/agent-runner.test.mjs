@@ -707,6 +707,73 @@ test('unverified open responses and historical blocked recovery remain unresolve
   }
 });
 
+test('read-only wallet observations show the exact channel state and finalized block without resolving payment', async () => {
+  const channelId = `0x${'b2'.repeat(32)}`;
+  for (const [channelState, detail] of [
+    ['PendingAck', /miner had not acknowledged this channel/],
+    ['Open', /miner acknowledged this channel.*does not establish inference completion or finalized payment/],
+    ['Closed', /closed channel alone does not establish settlement or a refund/],
+    ['MISSING', /channel was not found.*does not establish settlement or a refund/],
+  ]) {
+    const run = { ...baseRun, funding: 'wallet', status: 'UNKNOWN', settlementVerification: 'NOT_VERIFIED',
+      walletPlan: { channelId }, journal: [{ kind: 'wallet-sign' }, { kind: 'chain-submit' }],
+      observation: { kind: 'UNKNOWN', settlementVerification: 'NOT_VERIFIED', channelId, channelState,
+        finalizedBlock: '478123', reason: 'EXACT_TERMINAL_EVENT_NOT_OBSERVED', privateDetail: 'SENSITIVE_FIXTURE_VALUE' } };
+    const original = structuredClone(run); const h = await harness({ initialRuns: [run] });
+    await h.elements.get('history-list').children[0].listeners.click();
+    const explanation = h.elements.get('run-explanation').textContent;
+    const facts = h.elements.get('record-facts').children.flatMap(row => row.children.map(node => node.textContent)).join(' ');
+    assert.ok(explanation.includes(`At finalized block 478123, the observed channel state was ${channelState}.`));
+    assert.match(explanation, detail); assert.ok(facts.includes(`Observed channel state ${channelState}`));
+    assert.match(facts, /Observed finalized block 478123.*Observed history Exact terminal event not observed.*Finality Not verified/);
+    assert.match(facts, /Wallet signature requests 1.*Chain submission attempts 1.*Miner HTTP attempts 0/);
+    assert.doesNotMatch(explanation + facts, /SENSITIVE_FIXTURE_VALUE|was refunded|Exact finalized event matched/);
+    assert.equal(h.elements.get('run-status').textContent, 'Wallet outcome unknown');
+    assert.equal(h.elements.get('prepare-task').disabled, false); assert.equal(h.elements.get('reconcile-run').hidden, false);
+    assert.equal(h.elements.get('approval-actions').hidden, true); assert.equal(h.calls.length, 1);
+    assert.deepEqual(run, original); h.app.dispose();
+  }
+});
+
+test('wallet observation diagnostics reject wrong channels and malformed states, blocks or evidence labels', async () => {
+  const channelId = `0x${'c3'.repeat(32)}`;
+  const observation = { kind: 'UNKNOWN', settlementVerification: 'NOT_VERIFIED', channelId, channelState: 'PendingAck',
+    finalizedBlock: '478124', reason: 'EXACT_TERMINAL_EVENT_NOT_OBSERVED' };
+  for (const changes of [
+    { channelId: `0x${'d4'.repeat(32)}` }, { channelId: 'SENSITIVE_FIXTURE_VALUE' },
+    { channelState: 'https://private.invalid/SENSITIVE_FIXTURE_VALUE' }, { channelState: 'constructor' },
+    { finalizedBlock: 478124 }, { finalizedBlock: '0478124' }, { finalizedBlock: '-1' },
+    { finalizedBlock: '1e6' }, { finalizedBlock: '9'.repeat(21) },
+    { finalizedBlock: { secret: 'SENSITIVE_FIXTURE_VALUE' } }, { kind: 'FINALIZED_EXACT' },
+    { settlementVerification: 'FINALIZED_EXACT' }, { reason: 'SENSITIVE_FIXTURE_VALUE' },
+  ]) {
+    const run = { ...baseRun, funding: 'wallet', status: 'UNKNOWN', walletPlan: { channelId },
+      observation: { ...observation, ...changes } };
+    const h = await harness({ initialRuns: [run] }); await h.elements.get('history-list').children[0].listeners.click();
+    const facts = h.elements.get('record-facts').children.flatMap(row => row.children.map(node => node.textContent)).join(' ');
+    assert.doesNotMatch(facts, /Observed channel state|Observed finalized block|Observed history/);
+    assert.doesNotMatch(h.elements.get('run-explanation').textContent + facts, /SENSITIVE_FIXTURE_VALUE|https:\/\/private|At finalized block/);
+    assert.equal(run.status, 'UNKNOWN'); assert.equal(h.calls.length, 1); h.app.dispose();
+  }
+});
+
+test('wallet acknowledgement timeout names the unaccepted session and keeps missing terminal history unresolved', async () => {
+  const channelId = `0x${'e5'.repeat(32)}`;
+  const run = { ...baseRun, funding: 'wallet', status: 'UNKNOWN', errorCode: 'WALLET_MINER_ACK_TIMEOUT',
+    walletPlan: { channelId }, journal: [{ kind: 'wallet-sign' }, { kind: 'chain-submit' }],
+    observation: { kind: 'UNKNOWN', settlementVerification: 'NOT_VERIFIED', channelId, channelState: 'PendingAck',
+      finalizedBlock: '478125', reason: 'HISTORY_WINDOW_UNAVAILABLE' } };
+  const h = await harness({ initialRuns: [run] }); await h.elements.get('history-list').children[0].listeners.click();
+  assert.match(h.elements.get('run-explanation').textContent, /miner did not acknowledge.*before its deadline.*No inference request was sent.*no automatic refund was sent/);
+  assert.match(h.elements.get('run-explanation').textContent, /At finalized block 478125.*PendingAck.*payment outcome remains unresolved/);
+  const facts = h.elements.get('record-facts').children.flatMap(row => row.children.map(node => node.textContent)).join(' ');
+  assert.match(facts, /Stored error code WALLET_MINER_ACK_TIMEOUT.*Observed history History window unavailable.*Finality Not verified/);
+  assert.match(facts, /Wallet signature requests 1.*Chain submission attempts 1.*Miner HTTP attempts 0/);
+  assert.equal(h.elements.get('run-status').textContent, 'Wallet outcome unknown');
+  assert.equal(h.elements.get('prepare-task').disabled, false); assert.equal(run.status, 'UNKNOWN');
+  assert.equal(h.calls.length, 1); h.app.dispose();
+});
+
 test('old wallet history does not block connection or a large independently reviewed amount', async () => {
   const address = '5'.repeat(48); const old = { ...baseRun, id: 'old-wallet-run', funding: 'wallet', status: 'UNKNOWN' };
   const h = await harness({ initialRuns: [old], spendingFrozen: true, injectedWeb3: {

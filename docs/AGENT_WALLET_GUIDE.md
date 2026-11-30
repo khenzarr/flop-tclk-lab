@@ -52,7 +52,9 @@ The miner's force-open minimum can exceed the default amount. BLACKBOX will refu
 
 ## 4. Review before signing
 
-Select **Review run**. BLACKBOX reads the network, account, miner readiness and model data and prepares the exact session. It does not sign or send an inference request.
+Select **Review run**. BLACKBOX reads the network, account, calibrated capacity and model data, checks that the endpoint supplies a session authentication challenge, and prepares the exact session. It does not sign or send an inference request.
+
+A reachable endpoint, active calibration and a successful preview do **not** mean the miner has accepted a session or can complete paid inference. This preview uses **force-open**: after your approved opening transaction, the miner must acknowledge the channel before the Runner requests inference. Available capacity can change between review and acknowledgement. A fresh miner-signed offer supplies additional admission evidence in the [official offer flow](https://docs.flop.network/docs/send-to-specific-miner); this preview does not switch to that payment path automatically. Neither an offer nor a preview proves completed paid work.
 
 Check the right-hand panel:
 
@@ -67,7 +69,7 @@ If anything is wrong, choose **Edit task** or **Cancel unsigned wallet preview**
 
 Select **Confirm and run** only when the preview is correct. The wallet asks you to approve one FLOP Testnet channel-opening transaction for that exact session. Review the transaction in the extension before accepting it.
 
-After approval, the Runner can submit that transaction once, request one verified turn from the chosen miner and attempt cooperative settlement. It will not automatically start another session or request another chain signature. Refusing the wallet prompt does not trigger a replacement request.
+After approval, the Runner can submit that transaction once, wait for the miner's channel acknowledgement, request one verified turn from the chosen miner and attempt cooperative settlement. A channel in **PendingAck** has not been accepted by the miner; a channel in **Open** has been acknowledged, but this alone proves neither inference nor payment. The Runner will not automatically start another session or request another chain signature. Refusing the wallet prompt does not trigger a replacement request.
 
 **This step spends test funds.** It is deliberately separate from connecting and reviewing.
 
@@ -85,6 +87,8 @@ Read **Model response**, then open **Run record** or **My runs**.
 
 **Check status is read-only.** This preview has no automatic timeout, refund or force-settlement transaction. If the cooperative flow cannot finish, recovery may require a separately reviewed official tool and an explicit human action. A new independent run does not resolve, refund or rewrite the uncertain operation; both records remain in history. The read-only history scan is bounded; an old session may remain unresolved here even if later recovery happened elsewhere.
 
+For an unresolved wallet record, **Check status** can show the observed channel state and its exact finalized block. **PendingAck** means the miner had not acknowledged at that block; **Open** means it had acknowledged. **Closed** or a missing channel alone does not establish a refund or settlement. Payment remains **Outcome unknown** until an exact terminal event is matched. These observations preserve the original record and do not block a new independent run.
+
 ## If you get stuck
 
 | Problem | Next step |
@@ -92,6 +96,7 @@ Read **Model response**, then open **Run record** or **My runs**.
 | No supported extension detected | Open the local address in the browser where the extension is installed, then reload. |
 | No account appears | Share a native SS58 Testnet account with the app in the extension. An EVM-only account is insufficient. |
 | Miner unavailable or not ready | Confirm its public root endpoint, model and active calibration with the operator. No escrow is opened during this check. |
+| Miner acknowledgement deadline elapsed | The miner did not accept the force-open before its deadline, so no inference request was sent. Open the original record and use **Check status**; the Runner does not send an automatic refund. |
 | Escrow below minimum | Review the displayed minimum and choose an amount explicitly within your budget. |
 | Balance or fee allowance insufficient | Check test funds, reserve and fee estimate. BLACKBOX will not top up or increase the amount for you. |
 | Testnet runtime unsupported | Wait for a reviewed SDK update. Do not bypass the runtime or genesis guard. |

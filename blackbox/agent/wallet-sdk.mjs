@@ -354,9 +354,13 @@ export async function inspectFinalized({ api, sdk, intent, claim, maxBlocks = 40
     || !decimal.test(intent.preparedBlock ?? '') || !decimal.test(intent.escrow ?? '')) throw fail('WALLET_INTENT_INVALID');
   const view = await finalized(api, sdk);
   let start = BigInt(intent.scanFrom ?? intent.preparedBlock); const first = BigInt(intent.preparedBlock);
-  if (start < first || start > view.block || view.block - start > BigInt(maxBlocks)) return { classification: 'UNKNOWN', reason: 'HISTORY_WINDOW_UNAVAILABLE', finalizedBlock: view.block.toString() };
   const rawChannel = await bounded(view.at.query.computeChannel.channels(bytes(intent.channelId)));
   const state = rawChannel.isSome ? rawChannel.unwrap().state.type : 'MISSING';
+  const pending = { classification: 'UNKNOWN', channelId: intent.channelId, channelState: state, finalizedBlock: view.block.toString() };
+  if (start < first || start > view.block || view.block - start > BigInt(maxBlocks)) return { ...pending, reason: 'HISTORY_WINDOW_UNAVAILABLE' };
+  // An unclosed finalized channel cannot already have a finalized settlement or
+  // refund. Report its state directly instead of scanning thousands of old blocks.
+  if (state === 'PendingAck' || state === 'Open') return { ...pending, reason: 'EXACT_TERMINAL_EVENT_NOT_OBSERVED' };
   for (; start <= view.block; start += 8n) {
     const heights = []; for (let i = 0n; i < 8n && start + i <= view.block; i++) heights.push(start + i);
     const pages = await bounded(Promise.all(heights.map(async height => {
@@ -390,5 +394,5 @@ export async function inspectFinalized({ api, sdk, intent, claim, maxBlocks = 40
       return { ...result, classification: 'SETTLED', terminalEvent: 'Settled', minerPaidRaw: paid.toString(), burnedRaw: burned.toString(), aggregateGn: BigInt(claim.aggregateGn).toString(), cooperative: true };
     }
   }
-  return { classification: 'UNKNOWN', channelState: state, finalizedBlock: view.block.toString(), reason: 'EXACT_TERMINAL_EVENT_NOT_OBSERVED' };
+  return { ...pending, reason: 'EXACT_TERMINAL_EVENT_NOT_OBSERVED' };
 }

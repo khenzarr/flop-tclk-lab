@@ -244,6 +244,17 @@ test('Closed channel storage alone never becomes finalized settlement evidence',
   assert.equal(observed.settlementVerification, 'NOT_VERIFIED'); assert.equal(h.counts.broadcast, 0);
 });
 
+test('PendingAck and Open reconciliation reports finalized state without an expensive terminal scan', async () => {
+  for (const state of ['PendingAck', 'Open']) {
+    const h = harness({ state });
+    h.api.rpc.chain.getBlockHash = async () => assert.fail('An unclosed finalized channel needs no historical scan');
+    const result = await h.adapter.reconcile({ intent });
+    assert.equal(result.kind, 'UNKNOWN'); assert.equal(result.channelState, state); assert.equal(result.channelId, intent.channelId);
+    assert.equal(result.finalizedBlock, '100'); assert.equal(result.settlementVerification, 'NOT_VERIFIED');
+    assert.equal(h.counts.signature + h.counts.broadcast + h.counts.posts, 0);
+  }
+});
+
 test('reconciliation requires the exact finalized cooperative claim and miner-signed transaction', async () => {
   const claim = { channelId: zero, finalRoot: zero, aggregateGn: '10', claimedMeasuredRoot: zero, agentReceiptSig: `0x${'44'.repeat(64)}`, transcriptRef: null };
   const args = [zero, zero, val(10), zero, claim.agentReceiptSig, none];

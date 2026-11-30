@@ -19,7 +19,7 @@ export const WALLET_SAFE_CODES = new Set(['WALLET_NOT_CONNECTED', 'WALLET_BUSY',
   'WALLET_RUN_ALREADY_ATTEMPTED', 'WALLET_RUNTIME_CHANGED', 'WALLET_SDK_PIN_MISMATCH', 'WALLET_SETTLEMENT_MISMATCH',
   'WALLET_SETTLEMENT_UNKNOWN', 'WALLET_PREPARATION_REFUSED', 'WALLET_EXECUTION_REFUSED', 'WALLET_REQUEST_REFUSED',
   'MINER_DNS_REFUSED', 'MINER_REQUEST_ABORTED', 'MINER_REDIRECT_REFUSED', 'MINER_NETWORK_UNAVAILABLE',
-  'WALLET_MINER_HTTP_REFUSED', 'WALLET_MINER_OPEN_FAILED']);
+  'WALLET_MINER_HTTP_REFUSED', 'WALLET_MINER_OPEN_FAILED', 'WALLET_MINER_ACK_TIMEOUT']);
 const safeCodes = WALLET_SAFE_CODES;
 const genericFailureCodes = new Set(['WALLET_PREPARATION_REFUSED', 'WALLET_EXECUTION_REFUSED', 'WALLET_REQUEST_REFUSED', 'WALLET_RECOVERY_REQUIRED',
   'WALLET_MINER_OPEN_FAILED', 'WALLET_AUTOMATIC_RECOVERY_REFUSED']);
@@ -29,6 +29,17 @@ const ownData = (value, key) => {
     return descriptor && Object.hasOwn(descriptor, 'value') ? descriptor.value : undefined;
   } catch { return undefined; }
 };
+function minerAckTimedOut(value) {
+  if (ownData(value, 'name') !== 'DirectSessionError') return false;
+  const diagnostics = ownData(value, 'diagnostics');
+  const failure = ownData(diagnostics, 'failure'); const recovery = ownData(diagnostics, 'recovery');
+  return ownData(diagnostics, 'version') === 1
+    && ownData(failure, 'stage') === 'acknowledgement' && ownData(failure, 'code') === 'ACK_TIMEOUT'
+    && ['inspect_finalized', 'expire_force_open', 'timeout', 'force_settle', 'cooperative_settlement'].includes(ownData(recovery, 'stage'))
+    && ['FORCE_OPEN_EXPIRED', 'TIMED_OUT_REFUNDED', 'SETTLEMENT_POSTED', 'TRANSACTION_FINALIZED_FAILED',
+      'TRANSACTION_UNCONFIRMED', 'RECONCILIATION_UNKNOWN', 'TERMINAL_OUTCOME', 'UNCLASSIFIED'].includes(ownData(recovery, 'code'))
+    && ['confirmed', 'rejected', 'unknown'].includes(ownData(recovery, 'outcome'));
+}
 function minerFailureFields(value, code) {
   if (code === 'WALLET_MINER_OPEN_FAILED') return { minerPhase: 'open' };
   if (code !== 'WALLET_MINER_HTTP_REFUSED') return {};
@@ -44,6 +55,7 @@ export function classifyWalletFailure(error, fallback = 'WALLET_EXECUTION_REFUSE
     const { value, depth } = stack.pop();
     if (!value || typeof value !== 'object' || seen.has(value)) continue;
     seen.add(value);
+    if (minerAckTimedOut(value)) return { code: 'WALLET_MINER_ACK_TIMEOUT' };
     for (const key of ['code', 'message']) {
       const code = ownData(value, key);
       if (typeof code !== 'string' || !safeCodes.has(code)) continue;
@@ -294,12 +306,27 @@ export class WalletService {
     if (this.handles.has(body.id)) return this.progress(body);
     const observation = await (await this.sdk()).reconcile({ intent: stored.privateIntent, claim: stored.privateClaim });
     return walletView(await this.update(body.id, run => {
+      if (run.settlementVerification === 'FINALIZED_EXACT' && ['COMPLETE', 'PAYMENT_REPORTED', 'REFUNDED'].includes(run.status)) return;
       if (observation?.settlementVerification === 'FINALIZED_EXACT' && ['SETTLED', 'REFUNDED'].includes(observation.kind)) {
         run.status = observation.kind === 'SETTLED' ? (run.output ? 'COMPLETE' : 'PAYMENT_REPORTED') : 'REFUNDED';
         run.receiptStatus = observation.kind === 'SETTLED' ? 'settled' : 'released';
         run.settlementVerification = 'FINALIZED_EXACT'; run.observation = serialize(observation);
+      } else {
+        const pending = pendingObservation(observation, run.walletPlan?.channelId);
+        const previousBlock = run.observation?.finalizedBlock;
+        if (pending && (typeof previousBlock !== 'string' || !/^(?:0|[1-9][0-9]{0,19})$/.test(previousBlock)
+          || BigInt(pending.finalizedBlock) >= BigInt(previousBlock))) run.observation = pending;
       }
-      // An absent channel or a bare Closed state is insufficient to permit a replacement.
+      // Observing PendingAck, Open or bare Closed never invents a payment result.
     }));
   }
+}
+
+function pendingObservation(value, channelId) {
+  if (ownData(value, 'kind') !== 'UNKNOWN' || ownData(value, 'settlementVerification') !== 'NOT_VERIFIED'
+    || !/^0x[0-9a-f]{64}$/i.test(channelId ?? '') || ownData(value, 'channelId') !== channelId) return null;
+  const state = ownData(value, 'channelState'); const block = ownData(value, 'finalizedBlock'); const reason = ownData(value, 'reason');
+  if (!['PendingAck', 'Open', 'Closed', 'MISSING'].includes(state) || typeof block !== 'string' || !/^(?:0|[1-9][0-9]{0,19})$/.test(block)
+    || !['EXACT_TERMINAL_EVENT_NOT_OBSERVED', 'HISTORY_WINDOW_UNAVAILABLE'].includes(reason)) return null;
+  return { kind: 'UNKNOWN', settlementVerification: 'NOT_VERIFIED', channelId, channelState: state, finalizedBlock: block, reason };
 }
