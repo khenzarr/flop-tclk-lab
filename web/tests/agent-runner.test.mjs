@@ -428,3 +428,101 @@ test('unknown wallet diagnostics stay private and historical generic refusal rem
     assert.equal(h.calls.length, 1); h.app.dispose();
   }
 });
+
+test('wallet connection shows pending state and ignores duplicate connect or selection clicks', async () => {
+  const address = '5'.repeat(48); let release; let enables = 0;
+  const h = await harness({ credentialConfigured: false, injectedWeb3: {
+    talisman: { enable: async () => { enables++; return { accounts: { get: async () => [{ address }] }, signer: { signPayload: async () => assert.fail('No signing') } }; } },
+  }, walletRequest: async (action, body) => {
+    assert.equal(action, 'walletConnect');
+    return new Promise(resolve => { release = () => resolve({ connected: true, account: { address: body.address, source: body.source } }); });
+  } });
+  await h.click('funding-wallet'); const connecting = h.click('wallet-connect');
+  while (!release) await Promise.resolve();
+  assert.equal(h.elements.get('wallet-connect').textContent, 'Connecting…');
+  for (const id of ['wallet-connect', 'wallet-provider', 'wallet-account', 'prepare-task', 'funding-gateway', 'funding-wallet']) assert.equal(h.elements.get(id).disabled, true);
+  await h.click('wallet-connect'); await h.elements.get('wallet-account').listeners.change();
+  await h.click('funding-gateway'); assert.equal(h.elements.get('wallet-setup').hidden, false);
+  assert.equal(enables, 1); assert.equal(h.calls.filter(item => item.path.endsWith('/walletConnect')).length, 1);
+  release(); await connecting;
+  assert.equal(h.elements.get('wallet-connect').textContent, 'Connected'); assert.equal(h.elements.get('wallet-connect').disabled, true);
+  await h.click('wallet-connect'); assert.equal(enables, 1);
+  assert.notEqual(h.elements.get('agent-message').dataset.tone, 'error');
+  assert.equal(h.calls.filter(item => /walletPrepare|walletRun|walletSign/.test(item.path)).length, 0); h.app.dispose();
+});
+
+test('failed wallet connection permits one explicit retry and clears only its stale error after account success', async () => {
+  const address = '5'.repeat(48); let connects = 0;
+  const h = await harness({ injectedWeb3: {
+    talisman: { enable: async () => ({ accounts: { get: async () => [{ address }] }, signer: { signPayload: async () => assert.fail('No signing') } }) },
+  }, walletRequest: async (action, body) => {
+    assert.equal(action, 'walletConnect');
+    if (++connects === 1) return new Response(JSON.stringify({ code: 'WALLET_BUSY' }), { status: 409 });
+    return { connected: true, account: { address: body.address, source: body.source } };
+  } });
+  await h.click('funding-wallet'); await h.click('wallet-connect');
+  assert.equal(h.elements.get('wallet-connect').disabled, false); assert.equal(h.elements.get('wallet-connect').textContent, 'Connect wallet');
+  assert.equal(h.elements.get('agent-message').hidden, false); assert.equal(h.elements.get('agent-message').dataset.errorScope, 'wallet-connection');
+  await h.click('wallet-connect');
+  assert.equal(connects, 2); assert.equal(h.elements.get('agent-message').hidden, true);
+  assert.equal(h.elements.get('wallet-account').value, address); h.app.dispose();
+});
+
+test('successful wallet selection preserves an unrelated payment error', async () => {
+  const address = '5'.repeat(48);
+  const h = await harness({ prepareError: 'RECEIPT_BINDING_MISMATCH', injectedWeb3: {
+    talisman: { enable: async () => ({ accounts: { get: async () => [{ address }] }, signer: { signPayload: async () => assert.fail('No signing') } }) },
+  }, walletRequest: async (_action, body) => ({ connected: true, account: { address: body.address, source: body.source } }) });
+  await h.submit('task-form'); const previous = h.elements.get('agent-message').textContent;
+  await h.click('funding-wallet'); await h.click('wallet-connect');
+  assert.equal(h.elements.get('agent-message').hidden, false); assert.equal(h.elements.get('agent-message').textContent, previous);
+  assert.match(previous, /payment record did not match/); h.app.dispose();
+});
+
+test('changing wallet provider cannot bypass an active reviewed session', async () => {
+  const address = '5'.repeat(48); let enables = 0;
+  const enabled = async () => { enables++; return { accounts: { get: async () => [{ address }] }, signer: { signPayload: async () => assert.fail('No signing') } }; };
+  const h = await harness({ injectedWeb3: { talisman: { enable: enabled }, 'polkadot-js': { enable: enabled } },
+    walletRequest: async (action, body) => {
+      if (action === 'walletConnect') return { connected: true, account: { address: body.address, source: body.source } };
+      if (action === 'walletPrepare') return { ...baseRun, ...body, funding: 'wallet', approvalHash: 'a'.repeat(64), walletPlan: { agentAddress: address, callHex: '0x0102' } };
+      assert.fail('No other wallet action');
+    } });
+  await h.click('funding-wallet'); h.elements.get('wallet-provider').value = 'talisman'; await h.click('wallet-connect');
+  h.elements.get('wallet-model').value = model; h.elements.get('wallet-miner').value = '6'.repeat(48);
+  h.elements.get('wallet-endpoint').value = 'https://miner.example'; h.elements.get('wallet-fee').value = '0.01';
+  await h.submit('task-form');
+  h.elements.get('wallet-provider').value = 'polkadot-js'; await h.elements.get('wallet-provider').listeners.change();
+  await h.click('wallet-connect');
+  assert.equal(enables, 1); assert.equal(h.calls.filter(item => item.path.endsWith('/walletConnect')).length, 1);
+  assert.match(h.elements.get('agent-message').textContent, /Finish or cancel the existing preview/);
+  assert.equal(h.calls.filter(item => /walletRun|walletSign/.test(item.path)).length, 0); h.app.dispose();
+});
+
+test('wallet history uses truthful refusal labels and only fixed public error copy', async () => {
+  const h = await harness({ initialRuns: [
+    { ...baseRun, funding: 'wallet', status: 'REJECTED', errorCode: 'WALLET_FINALITY_STALE' },
+    { ...baseRun, id: 'private-error', funding: 'wallet', status: 'REJECTED', errorCode: 'SECRET_TOKEN private-path' },
+  ] });
+  const rows = h.elements.get('history-list').children;
+  assert.equal(rows[0].children[1].textContent, 'Wallet session refused');
+  assert.match(rows[0].children[0].children[2].textContent, /WALLET_FINALITY_STALE:.*finalized head is stale/);
+  assert.equal(rows[1].children[1].textContent, 'Wallet session refused');
+  assert.doesNotMatch(rows[1].children[0].children[1].textContent, /SECRET_TOKEN|private-path/); h.app.dispose();
+});
+
+test('an idle connected wallet can explicitly switch to another installed provider', async () => {
+  const address = '5'.repeat(48); let enables = 0;
+  const enable = async () => { enables++; return { accounts: { get: async () => [{ address }] }, signer: { signPayload: async () => assert.fail('No signing') } }; };
+  const h = await harness({ injectedWeb3: { talisman: { enable }, 'polkadot-js': { enable } },
+    walletRequest: async (action, body) => {
+      assert.equal(action, 'walletConnect'); return { connected: true, account: { address: body.address, source: body.source } };
+    } });
+  await h.click('funding-wallet'); h.elements.get('wallet-provider').value = 'talisman'; await h.click('wallet-connect');
+  assert.equal(h.elements.get('wallet-connect').disabled, true);
+  h.elements.get('wallet-provider').value = 'polkadot-js'; await h.elements.get('wallet-provider').listeners.change();
+  assert.equal(h.elements.get('wallet-connect').disabled, false); assert.equal(h.elements.get('wallet-connect').textContent, 'Connect wallet');
+  await h.click('wallet-connect'); assert.equal(enables, 2);
+  assert.equal(h.calls.filter(item => item.path.endsWith('/walletConnect')).at(-1).body.source, 'polkadot-js');
+  assert.equal(h.elements.get('wallet-connect').textContent, 'Connected'); h.app.dispose();
+});

@@ -131,11 +131,11 @@ export function bindAgentMotion({ scene, motionPreference, requestFrame, cancelF
 
 export function createAgentApp({ document, location, history, sessionStorage, fetch, crypto, injectedWeb3 = {}, now = () => Date.now() }) {
   const byId = id => document.getElementById(id);
-  const state = { session: null, funding: 'gateway', task: 'custom', remote: null, prepared: null, draft: null, shownRun: null, busy: false, preparing: false, activeId: null, runs: [] };
+  const state = { session: null, funding: 'gateway', task: 'custom', remote: null, prepared: null, draft: null, shownRun: null, busy: false, preparing: false, walletConnecting: false, activeId: null, runs: [] };
   const make = (tag, text, className = '') => { const node = document.createElement(tag); if (text !== undefined) node.textContent = text; if (className) node.className = className; return node; };
 
-  function message(text, tone = '') { const node = byId('agent-message'); node.textContent = text; node.dataset.tone = tone; node.hidden = false; }
-  function safeError(error) {
+  function message(text, tone = '') { const node = byId('agent-message'); node.textContent = text; node.dataset.tone = tone; node.dataset.errorCode = ''; node.dataset.errorScope = ''; node.hidden = false; }
+  function safeError(error, scope = '') {
     const minimum = error?.code === 'WALLET_ESCROW_TOO_LOW' && typeof error.minimumEscrowRaw === 'string'
       && /^[1-9][0-9]{0,39}$/.test(error.minimumEscrowRaw) ? flopFromRaw(error.minimumEscrowRaw) : null;
     const limit = state.remote?.dailyLimitFlop;
@@ -146,11 +146,17 @@ export function createAgentApp({ document, location, history, sessionStorage, fe
       ? `The minimum also exceeds the local daily limit of ${limit} FLOP. This miner cannot be used within the current limit. No amount or limit was changed.`
       : 'Choose an amount explicitly within your budget; nothing was sent.'}`
       : ERROR_COPY[error?.code] ?? 'The action could not complete. Check your local connection and FLOP access.';
-    message(text, 'error'); return text;
+    message(text, 'error'); byId('agent-message').dataset.errorCode = Object.hasOwn(ERROR_COPY, error?.code ?? '') ? error.code : '';
+    byId('agent-message').dataset.errorScope = scope; return text;
   }
   const wallet = createWalletController({ document, injectedWeb3, request, onError: safeError,
     onChange: ({ type, value }) => {
-      if (type === 'account') renderWallet();
+      if (type === 'account') {
+        const banner = byId('agent-message');
+        if (value.account?.address && banner.dataset.errorScope === 'wallet-connection'
+          && ['WALLET_BUSY', 'WALLET_CONNECTION_REFUSED', 'WALLET_PROVIDER_REQUIRED', 'WALLET_EXTENSION_REQUIRED', 'WALLET_ACCOUNT_REQUIRED'].includes(banner.dataset.errorCode)) banner.hidden = true;
+        renderWallet();
+      }
       else if (type === 'run') { upsertRun(value); renderRun(value, { approve: state.prepared?.id === value.id }); }
     } });
   function isSession(value) { return value && /^[A-Za-z0-9_-]{40,64}$/.test(value.token ?? '') && Number.isFinite(Date.parse(value.expiresAt)) && now() < Date.parse(value.expiresAt); }
@@ -186,9 +192,10 @@ export function createAgentApp({ document, location, history, sessionStorage, fe
 
   function updateControls() {
     const walletMode = state.funding === 'wallet';
+    const walletState = wallet.view();
     const ready = state.session && (walletMode ? Boolean(wallet.view().account?.address)
       : state.remote?.credentialConfigured === true && state.remote?.gateway?.ready === true) && state.remote?.spendingFrozen !== true;
-    byId('prepare-task').disabled = state.busy || !ready;
+    byId('prepare-task').disabled = state.busy || state.walletConnecting || !ready;
     byId('prepare-task').textContent = state.preparing ? state.funding === 'wallet' ? 'Checking session…' : 'Preparing review…' : 'Review run';
     byId('task-form').setAttribute('aria-busy', String(state.preparing));
     byId('configure-key').disabled = state.busy || !state.session;
@@ -200,9 +207,12 @@ export function createAgentApp({ document, location, history, sessionStorage, fe
     byId('wallet-run-fields').hidden = !walletMode; byId('wallet-setup').hidden = !walletMode;
     byId('agent-setup').hidden = walletMode;
     for (const id of ['wallet-miner', 'wallet-endpoint', 'wallet-model', 'wallet-fee', 'wallet-connect', 'wallet-provider', 'wallet-account']) byId(id).disabled = state.busy;
-    byId('wallet-connect').disabled = state.busy || !state.session;
+    for (const id of ['wallet-provider', 'wallet-account']) byId(id).disabled = state.busy || state.walletConnecting;
+    const sameWallet = Boolean(walletState.account?.address && walletState.source === byId('wallet-provider').value);
+    byId('wallet-connect').disabled = state.busy || state.walletConnecting || !state.session || sameWallet;
+    byId('wallet-connect').textContent = state.walletConnecting ? 'Connecting…' : sameWallet ? 'Connected' : 'Connect wallet';
     for (const mode of ['gateway', 'wallet']) {
-      byId(`funding-${mode}`).setAttribute('aria-pressed', String(state.funding === mode)); byId(`funding-${mode}`).disabled = state.busy;
+      byId(`funding-${mode}`).setAttribute('aria-pressed', String(state.funding === mode)); byId(`funding-${mode}`).disabled = state.busy || state.walletConnecting;
     }
   }
 
@@ -341,8 +351,11 @@ export function createAgentApp({ document, location, history, sessionStorage, fe
     byId('history-count').textContent = `${state.runs.length.toLocaleString('en-US')} ${state.runs.length === 1 ? 'run' : 'runs'}`;
     for (const run of state.runs) {
       const button = make('button', undefined, 'agent-history-item'); button.type = 'button';
+      const refusedWallet = run.funding === 'wallet' && run.status === 'REJECTED';
+      const publicCode = refusedWallet && typeof run.errorCode === 'string' && Object.hasOwn(ERROR_COPY, run.errorCode) ? run.errorCode : null;
       const copy = make('div'); copy.append(make('strong', TASKS[run.task]?.title ?? 'Task'), make('small', `${run.model ?? 'Model'} · ${run.createdAt ?? ''}`));
-      button.append(copy, make('span', STATUS_COPY[run.status]?.[0] ?? 'Status unknown'));
+      if (publicCode) copy.append(make('small', `${publicCode}: ${ERROR_COPY[publicCode]}`));
+      button.append(copy, make('span', refusedWallet ? 'Wallet session refused' : STATUS_COPY[run.status]?.[0] ?? 'Status unknown'));
       button.addEventListener('click', () => {
         if (state.busy) return;
         renderRun(run, { approve: run.id === state.prepared?.id });
@@ -380,12 +393,25 @@ export function createAgentApp({ document, location, history, sessionStorage, fe
     renderStage();
     renderWallet();
     for (const funding of ['gateway', 'wallet']) byId(`funding-${funding}`).addEventListener('click', async () => {
-      if (state.busy || state.funding === funding) return;
+      if (state.busy || state.walletConnecting || state.funding === funding) return;
       if (state.prepared?.funding === 'wallet') { try { await wallet.cancel(state.prepared); } catch (error) { safeError(error); return; } }
       state.funding = funding; state.prepared = null; byId('approval-actions').hidden = true; renderConnection(); renderStage();
     });
-    byId('wallet-connect').addEventListener('click', async () => { try { await wallet.connect(byId('wallet-provider').value || undefined); } catch (error) { safeError(error); } });
-    byId('wallet-account').addEventListener('change', async () => { try { await wallet.select(byId('wallet-account').value); } catch (error) { safeError(error); renderWallet(); } });
+    byId('wallet-provider').addEventListener('change', updateControls);
+    byId('wallet-connect').addEventListener('click', async () => {
+      if (state.busy || state.walletConnecting || byId('wallet-connect').disabled) return;
+      state.walletConnecting = true; updateControls();
+      try { await wallet.connect(byId('wallet-provider').value || undefined); }
+      catch (error) { safeError(error, 'wallet-connection'); }
+      finally { state.walletConnecting = false; updateControls(); }
+    });
+    byId('wallet-account').addEventListener('change', async () => {
+      if (state.busy || state.walletConnecting) { renderWallet(); return; }
+      state.walletConnecting = true; updateControls();
+      try { await wallet.select(byId('wallet-account').value); }
+      catch (error) { safeError(error, 'wallet-connection'); renderWallet(); }
+      finally { state.walletConnecting = false; updateControls(); }
+    });
     byId('wallet-disconnect').addEventListener('click', async () => { await wallet.disconnect(); renderConnection(); });
     byId('wallet-cancel-preview').addEventListener('click', async () => {
       if (state.busy || !state.shownRun || state.shownRun.funding !== 'wallet') return;
