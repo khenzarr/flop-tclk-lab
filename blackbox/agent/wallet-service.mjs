@@ -18,7 +18,8 @@ export const WALLET_SAFE_CODES = new Set(['WALLET_NOT_CONNECTED', 'WALLET_BUSY',
   'WALLET_MINER_PATH_REFUSED', 'WALLET_MINER_POST_ALREADY_ATTEMPTED', 'WALLET_PAYLOAD_MISMATCH', 'WALLET_READ_TIMEOUT',
   'WALLET_RUN_ALREADY_ATTEMPTED', 'WALLET_RUNTIME_CHANGED', 'WALLET_SDK_PIN_MISMATCH', 'WALLET_SETTLEMENT_MISMATCH',
   'WALLET_SETTLEMENT_UNKNOWN', 'WALLET_PREPARATION_REFUSED', 'WALLET_EXECUTION_REFUSED', 'WALLET_REQUEST_REFUSED',
-  'MINER_DNS_REFUSED', 'MINER_REQUEST_ABORTED', 'MINER_REDIRECT_REFUSED', 'MINER_NETWORK_UNAVAILABLE',
+  'MINER_DNS_REFUSED', 'MINER_REQUEST_ABORTED', 'MINER_REQUEST_TIMEOUT', 'MINER_REDIRECT_REFUSED', 'MINER_NETWORK_UNAVAILABLE',
+  'MINER_RESPONSE_TOO_LARGE', 'MINER_RESPONSE_REFUSED', 'MINER_REQUEST_TOO_LARGE',
   'WALLET_MINER_HTTP_REFUSED', 'WALLET_MINER_OPEN_FAILED', 'WALLET_MINER_ACK_TIMEOUT']);
 const safeCodes = WALLET_SAFE_CODES;
 const genericFailureCodes = new Set(['WALLET_PREPARATION_REFUSED', 'WALLET_EXECUTION_REFUSED', 'WALLET_REQUEST_REFUSED', 'WALLET_RECOVERY_REQUIRED',
@@ -156,7 +157,13 @@ export class WalletService {
         saveIntent: intent => this.update(id, value => { value.privateIntent = serialize(intent); }),
         beforeWrite: (kind, metadata = {}) => this.beforeWrite(id, kind, metadata),
         signPayload: payload => this.requestSignature(id, payload),
-        saveVerified: (receipt, claim) => this.update(id, value => { value.privateReceipt = serialize(receipt); value.privateClaim = serialize(claim); }),
+        saveVerified: (receipt, claim, reply) => this.update(id, value => {
+          if (reply !== undefined && (typeof reply !== 'string' || Buffer.byteLength(reply) > 256000)) throw new Error('WALLET_REQUEST_INVALID');
+          value.privateReceipt = serialize(receipt); value.privateClaim = serialize(claim);
+          // Receipt verification and payment finality are independent. Keep the
+          // useful answer even when a later acknowledgement or close fails.
+          if (reply !== undefined) { value.output = reply; value.receiptStatus = 'verified'; }
+        }),
       };
       const handle = await (await this.sdk()).prepare(draft, hooks);
       this.handles.set(id, handle);
@@ -247,10 +254,20 @@ export class WalletService {
       if (!['wallet-sign', 'chain-submit', 'miner-post'].includes(kind)) throw new Error('WALLET_REQUEST_INVALID');
       const path = kind === 'miner-post' ? metadata.path : null;
       if (kind === 'miner-post' && !['/session/open', '/session/turn', '/session/ack', '/session/checkpoint', '/session/close'].includes(path)) throw new Error('WALLET_REQUEST_INVALID');
-      if (run.journal.some(item => item.kind === kind && (!path || item.path === path))) throw new Error('RUN_ALREADY_ATTEMPTED');
+      const previous = run.journal.filter(item => item.kind === kind && (!path || item.path === path));
+      const bodyHash = typeof metadata.bodySha256 === 'string' && /^[0-9a-f]{64}$/.test(metadata.bodySha256) ? metadata.bodySha256 : undefined;
+      const visibilityRetry = kind === 'miner-post' && path === '/session/open'
+        && metadata.retryReason === 'CHANNEL_NOT_VISIBLE' && previous.length > 0 && previous.length < 31
+        && metadata.attempt === previous.length + 1 && bodyHash !== undefined
+        && previous.every(item => item.bodySha256 === bodyHash)
+        && !run.journal.some(item => item.kind === 'miner-post' && item.path !== '/session/open');
+      if (previous.length && !visibilityRetry) throw new Error('RUN_ALREADY_ATTEMPTED');
+      if (!previous.length && (metadata.retryReason !== undefined || (metadata.attempt !== undefined && metadata.attempt !== 1))) throw new Error('WALLET_REQUEST_INVALID');
       if (['wallet-sign', 'chain-submit'].includes(kind) && this.now() >= Date.parse(run.approvalExpiresAt)) throw new Error('WALLET_APPROVAL_EXPIRED');
       if (kind === 'chain-submit' && !run.signatureReceived) throw new Error('WALLET_SIGNATURE_REFUSED');
       run.journal.push({ kind, at: new Date(this.now()).toISOString(), ...(path ? { path } : {}),
+        ...(bodyHash ? { bodySha256: bodyHash } : {}), ...(path === '/session/open' ? { attempt: previous.length + 1 } : {}),
+        ...(visibilityRetry ? { retryReason: 'CHANNEL_NOT_VISIBLE' } : {}),
         ...(typeof metadata.txHash === 'string' && /^0x[0-9a-f]{64}$/i.test(metadata.txHash) ? { txHash: metadata.txHash } : {}) });
     });
   }

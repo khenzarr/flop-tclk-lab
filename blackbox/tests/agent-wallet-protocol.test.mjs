@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { EventEmitter } from 'node:events';
+import { Readable } from 'node:stream';
 import * as official from '@flop-labs/sdk';
 import * as crypto from '@polkadot/util-crypto';
 import * as util from '@polkadot/util';
 import { WalletSdkAdapter, WALLET_RPC, WALLET_SDK_VERSION } from '../agent/wallet-sdk.mjs';
 import { TESTNET_GENESIS } from '../agent/gateway.mjs';
 import { classifyWalletFailure } from '../agent/wallet-service.mjs';
+import { createMinerFetch } from '../agent/wallet-network.mjs';
 
 const entry = import.meta.resolve('@flop-labs/sdk');
 const [runtime, http, auth, submitter, compat] = await Promise.all([
@@ -36,7 +39,8 @@ function fixturePair(seed) {
     sign: payload => `0x${Buffer.from([1, ...crypto.sr25519Sign(payload, pair)]).toString('hex')}` };
 }
 
-function protocolHarness({ corruptReceipt = false, postFailure, malformedOpen = false, pendingAck = false } = {}) {
+function protocolHarness({ corruptReceipt = false, postFailure, malformedOpen = false, pendingAck = false, wireTurnDelayMs,
+  visibilityFailures = 0, openFailureBody, openAttemptsChanged } = {}) {
   const funding = fixturePair(71); const miner = fixturePair(72);
   const enclave = cc.SessionKey.fromSeed(new Uint8Array(32).fill(73));
   const identity = { requestedSlug: 'fixture/model', registryModel: 'Fixture', registryVersion: '1',
@@ -47,6 +51,8 @@ function protocolHarness({ corruptReceipt = false, postFailure, malformedOpen = 
   const counts = { signatures: 0, broadcasts: 0, disconnects: 0, posts: [], authRequests: [], writes: [], saved: [], timeline: [],
     failedBodyReads: 0, failedBodyCancels: 0, snapshots: 0, publicProbes: 0 };
   const seenAuthNonces = new Set();
+  let turnStarted;
+  const whenTurnStarted = new Promise(resolve => { turnStarted = resolve; });
   const encodedPayload = new Uint8Array(300).fill(19);
   let privateIntent; let agentKey; let host; let settledClaim; let generatedReceipt;
   const at = {
@@ -107,7 +113,7 @@ function protocolHarness({ corruptReceipt = false, postFailure, malformedOpen = 
     }),
   };
   const json = body => new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
-  const minerFetch = (_endpoint, access) => async (url, request = {}) => {
+  const fixtureFetch = (_endpoint, access) => async (url, request = {}) => {
     assert.equal(new URL(url).origin, endpoint);
     const path = new URL(url).pathname; const method = request.method ?? 'GET'; const headers = new Headers(request.headers);
     if (method === 'GET' && !headers.has('x-flop-signature')) {
@@ -129,10 +135,16 @@ function protocolHarness({ corruptReceipt = false, postFailure, malformedOpen = 
         modelHash: hex(identity.modelHash), is_ready: true, maxUnackedGn: '0', modelIdentity: identityWire });
     }
     assert.equal(method, 'POST');
-    assert.equal(counts.posts.includes(path), false, 'each miner POST is one-shot');
+    const previousOpens = counts.posts.filter(value => value === '/session/open').length;
+    assert.ok(!counts.posts.includes(path) || (path === '/session/open' && visibilityFailures > 0), 'paid turns and other miner POSTs are one-shot');
     counts.posts.push(path); counts.timeline.push(path);
     const body = JSON.parse(request.body);
     assert.equal(body.channelId, privateIntent.channelId);
+    if (path === '/session/open') {
+      openAttemptsChanged?.(previousOpens + 1);
+      if (previousOpens < visibilityFailures) return new Response(JSON.stringify({ error: 'channel not found on-chain' }), { status: 400 });
+      if (openFailureBody !== undefined) return new Response(openFailureBody, { status: 400 });
+    }
     if (postFailure && path === `/session/${postFailure.phase}`) {
       const response = new Response('PRIVATE_MINER_TOKEN /private/path {not-json}', { status: postFailure.status });
       const read = response.body.getReader.bind(response.body); const cancel = response.body.cancel.bind(response.body);
@@ -185,15 +197,118 @@ function protocolHarness({ corruptReceipt = false, postFailure, malformedOpen = 
     }
     assert.fail(`unexpected fixture endpoint: ${path}`);
   };
+  const minerFetch = wireTurnDelayMs === undefined ? fixtureFetch : (origin, access) => createMinerFetch(origin, {
+    ...access, resolver: async () => [{ address: '8.8.8.8', family: 4 }],
+    requester: (options, callback) => {
+      const request = new EventEmitter(); let timer; let destroyed = false;
+      request.destroy = () => { destroyed = true; clearTimeout(timer); };
+      request.end = body => {
+        const deliver = async () => {
+          try {
+            const response = await fixtureFetch(origin, access)(`${origin}${options.path}`, {
+              method: options.method, headers: options.headers, ...(body ? { body: body.toString() } : {}),
+            });
+            if (destroyed) return;
+            const stream = Readable.fromWeb(response.body);
+            stream.statusCode = response.status; stream.headers = Object.fromEntries(response.headers);
+            callback(stream);
+          } catch (error) { request.emit('error', error); }
+        };
+        if (options.path === '/session/turn') { timer = setTimeout(deliver, wireTurnDelayMs); turnStarted(); }
+        else queueMicrotask(deliver);
+      };
+      return request;
+    },
+  });
   const adapter = new WalletSdkAdapter({ sdk, connect: async rpc => { assert.equal(rpc, WALLET_RPC); return api; }, minerFetch });
   const hooks = { saveIntent: async value => { privateIntent = value; counts.timeline.push('save-intent'); },
     beforeWrite: async (kind, metadata) => { counts.writes.push({ kind, ...metadata }); counts.timeline.push(kind); },
     signPayload: async () => ({ id: 1, signature: funding.sign(crypto.blake2AsU8a(encodedPayload, 256)) }),
-    saveVerified: async (receipt, claim) => { counts.saved.push({ receipt, claim }); counts.timeline.push('save-verified'); } };
+    saveVerified: async (receipt, claim, savedReply) => { counts.saved.push({ receipt, claim, reply: savedReply }); counts.timeline.push('save-verified'); } };
   const draft = { address: funding.address, miner: miner.address, endpoint, model: identity.requestedSlug,
     prompt: 'A synthetic public task.', maxCostRaw: '2000', maxFeeRaw: '100' };
-  return { adapter, hooks, draft, counts, getIntent: () => privateIntent };
+  return { adapter, hooks, draft, counts, whenTurnStarted, getIntent: () => privateIntent };
 }
+
+test('an unaccepted open waits for miner chain visibility using the same body and fresh auth without replaying funding or inference', { timeout: 15000 }, async t => {
+  const h = protocolHarness({ visibilityFailures: 1 });
+  const prepared = await h.adapter.prepare(h.draft, h.hooks);
+  t.after(() => prepared.dispose());
+  const outcome = await prepared.execute();
+  assert.equal(outcome.reply, reply); assert.equal(outcome.settlementVerification, 'FINALIZED_EXACT');
+  assert.deepEqual(h.counts.posts, ['/session/open', '/session/open', '/session/turn', '/session/ack', '/session/checkpoint', '/session/close']);
+  assert.equal(h.counts.signatures, 1); assert.equal(h.counts.broadcasts, 1);
+  const opens = h.counts.writes.filter(value => value.path === '/session/open');
+  assert.equal(opens.length, 2); assert.equal(opens[0].bodySha256, opens[1].bodySha256);
+  assert.equal(opens[0].attempt, 1); assert.equal(opens[1].attempt, 2);
+  assert.equal(opens[1].retryReason, 'CHANNEL_NOT_VISIBLE');
+});
+
+test('other open 400 bodies never authorize replay or disclose response diagnostics', { timeout: 15000 }, async t => {
+  for (const openFailureBody of ['PRIVATE_TOKEN channel not found on-chain', '{"error":"capacity unavailable"}',
+    '{"error":"channel not found on-chain but already accepted"}', '{"error":"channel not found on-chain","accepted":true}', 'x'.repeat(1025)]) {
+    const h = protocolHarness({ openFailureBody }); const prepared = await h.adapter.prepare(h.draft, h.hooks);
+    try {
+      await assert.rejects(prepared.execute(), error => {
+        assert.deepEqual(classifyWalletFailure(error), { code: 'WALLET_MINER_HTTP_REFUSED', minerPhase: 'open', minerHttpStatus: 400 }); return true;
+      });
+      assert.deepEqual(h.counts.posts, ['/session/open']);
+      assert.equal(h.counts.signatures, 1); assert.equal(h.counts.broadcasts, 1);
+    } finally { await prepared.dispose(); }
+  }
+});
+
+test('the miner channel visibility wait cannot outlive its opening deadline or replay a funded channel', { timeout: 15000 }, async t => {
+  let now = Date.now();
+  const h = protocolHarness({ visibilityFailures: 100, openAttemptsChanged: () => { now += 60001; } });
+  h.adapter.now = () => now;
+  const prepared = await h.adapter.prepare(h.draft, h.hooks); t.after(() => prepared.dispose());
+  await assert.rejects(prepared.execute(), error => {
+    assert.deepEqual(classifyWalletFailure(error), { code: 'WALLET_MINER_HTTP_REFUSED', minerPhase: 'open', minerHttpStatus: 400 }); return true;
+  });
+  assert.deepEqual(h.counts.posts, ['/session/open']);
+  assert.equal(h.counts.signatures, 1); assert.equal(h.counts.broadcasts, 1);
+});
+
+test('stopping a miner visibility wait cancels its backoff before another HTTP attempt', { timeout: 15000 }, async t => {
+  let openStarted; const firstOpen = new Promise(resolve => { openStarted = resolve; });
+  const h = protocolHarness({ visibilityFailures: 100, openAttemptsChanged: openStarted });
+  const prepared = await h.adapter.prepare(h.draft, h.hooks); t.after(() => prepared.dispose());
+  const outcome = prepared.execute().then(result => ({ result }), error => ({ error }));
+  await firstOpen; await new Promise(resolve => setImmediate(resolve));
+  await prepared.dispose();
+  assert.equal(classifyWalletFailure((await outcome).error).code, 'WALLET_EXECUTION_STOPPED');
+  assert.deepEqual(h.counts.posts, ['/session/open']);
+  assert.equal(h.counts.signatures, 1); assert.equal(h.counts.broadcasts, 1);
+});
+
+test('a verified answer reaches durable persistence before an acknowledgement failure leaves payment unknown', { timeout: 15000 }, async t => {
+  const h = protocolHarness({ postFailure: { phase: 'ack', status: 503 } });
+  const prepared = await h.adapter.prepare(h.draft, h.hooks); t.after(() => prepared.dispose());
+  await assert.rejects(prepared.execute(), error => {
+    assert.deepEqual(classifyWalletFailure(error), { code: 'WALLET_MINER_HTTP_REFUSED', minerPhase: 'ack', minerHttpStatus: 503 }); return true;
+  });
+  assert.equal(h.counts.saved.length, 1); assert.equal(h.counts.saved[0].reply, reply);
+  assert.deepEqual(h.counts.posts, ['/session/open', '/session/turn', '/session/ack']);
+  assert.ok(h.counts.timeline.indexOf('save-verified') < h.counts.timeline.indexOf('/session/ack'));
+  assert.equal(h.counts.signatures, 1); assert.equal(h.counts.broadcasts, 1);
+});
+
+test('a valid slow miner response survives the former 15-second inner deadline and completes exact settlement', { timeout: 15000 }, async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const h = protocolHarness({ wireTurnDelayMs: 20000 });
+  const prepared = await h.adapter.prepare(h.draft, h.hooks);
+  t.after(() => prepared.dispose());
+  const execution = prepared.execute().then(result => ({ result }), error => ({ error }));
+  await h.whenTurnStarted;
+  t.mock.timers.tick(20000);
+  const outcome = await execution;
+  assert.ifError(outcome.error);
+  assert.equal(outcome.result.reply, reply);
+  assert.equal(outcome.result.settlementVerification, 'FINALIZED_EXACT');
+  assert.equal(h.counts.broadcasts, 1);
+  assert.deepEqual(h.counts.posts, ['/session/open', '/session/turn', '/session/ack', '/session/checkpoint', '/session/close']);
+});
 
 test('pinned real SDK composes wallet funding, authenticated turn verification and exact finalized cooperative settlement', { timeout: 15000 }, async t => {
   assert.equal(WALLET_SDK_VERSION, '0.14.0');

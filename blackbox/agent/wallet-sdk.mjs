@@ -6,6 +6,9 @@ import { TESTNET_GENESIS } from './gateway.mjs';
 export const WALLET_SDK_VERSION = '0.14.0';
 export const WALLET_RPC = 'wss://testnet.flop.network/';
 const SESSION_MS = 22 * 60 * 1000;
+const OPEN_VISIBILITY_WAIT_MS = 60000;
+const OPEN_VISIBILITY_INTERVAL_MS = 2000;
+const OPEN_VISIBILITY_ATTEMPTS = 31;
 const hex32 = /^0x[0-9a-f]{64}$/i;
 const decimal = /^(?:0|[1-9][0-9]*)$/;
 const sha = value => createHash('sha256').update(value).digest('hex');
@@ -31,6 +34,30 @@ const bounded = async (operation, ms = 30000) => {
   try { return await Promise.race([operation, new Promise((_, reject) => { timer = setTimeout(() => reject(fail('WALLET_READ_TIMEOUT')), ms); })]); }
   finally { clearTimeout(timer); }
 };
+
+// The SDK's one retryable open refusal means the worker has not seen the
+// finalized channel yet. Read only this small fixed response; never retain it.
+async function channelNotVisible(response) {
+  if (response.status !== 400 || !response.body) return false;
+  const reader = response.body.getReader(); let total = 0; const chunks = [];
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > 1024) return false;
+      chunks.push(Buffer.from(value));
+    }
+    const text = Buffer.concat(chunks).toString('utf8').trim();
+    if (text === 'channel not found on-chain') return true;
+    try {
+      const value = JSON.parse(text);
+      return value !== null && typeof value === 'object' && !Array.isArray(value)
+        && Object.keys(value).length === 1 && value.error === 'channel not found on-chain';
+    } catch { return false; }
+  } catch { return false; }
+  finally { try { await reader.cancel(); } catch {} reader.releaseLock(); }
+}
 
 // Internal ports are tied to the exact installed package version, never a network-loaded module.
 async function loadSdk() {
@@ -130,24 +157,32 @@ export class WalletSdkAdapter {
       if (disposed || abort.signal.aborted || !approved || (sessionDeadline !== null && this.now() >= sessionDeadline)) throw fail('WALLET_EXECUTION_STOPPED');
     };
     const oneShot = async (kind, data) => { assertActive(); await hooks.beforeWrite(kind, data); assertActive(); };
-    let rawFetch;
+    let rawFetch; let openAttempt = 0; let openBodyHash; let retryOpen = false;
     const safeFetch = async (input, options = {}) => {
       assertActive(); const url = new URL(input); const method = (options.method ?? 'GET').toUpperCase();
       if (method === 'POST') {
-        if (posts.has(url.pathname)) throw fail('WALLET_MINER_POST_ALREADY_ATTEMPTED');
+        const bodyHash = sha(options.body ?? '');
+        const openRetry = url.pathname === '/session/open' && retryOpen && bodyHash === openBodyHash && openAttempt < OPEN_VISIBILITY_ATTEMPTS;
+        if (posts.has(url.pathname) && !openRetry) throw fail('WALLET_MINER_POST_ALREADY_ATTEMPTED');
         if (!['/session/open', '/session/turn', '/session/ack', '/session/checkpoint', '/session/close'].includes(url.pathname)) throw fail('WALLET_MINER_PATH_REFUSED');
+        retryOpen = false;
         posts.add(url.pathname);
-        await oneShot('miner-post', { path: url.pathname, bodySha256: sha(options.body ?? '') });
+        if (url.pathname === '/session/open') { openAttempt++; openBodyHash ??= bodyHash; }
+        await oneShot('miner-post', { path: url.pathname, bodySha256: bodyHash,
+          ...(url.pathname === '/session/open' ? { attempt: openAttempt, ...(openRetry ? { retryReason: 'CHANNEL_NOT_VISIBLE' } : {}) } : {}) });
       } else if (method !== 'GET' || url.pathname !== '/session/info') throw fail('WALLET_MINER_PATH_REFUSED');
       try {
         const response = await rawFetch(input, { ...options, signal: options.signal ? AbortSignal.any([options.signal, abort.signal]) : abort.signal });
         if (method === 'POST' && !response.ok && Number.isInteger(response.status) && response.status >= 400 && response.status <= 599) {
+          if (url.pathname === '/session/open' && await channelNotVisible(response)) {
+            retryOpen = true; throw fail('WALLET_MINER_CHANNEL_NOT_VISIBLE');
+          }
           try { await response.body?.cancel(); } catch { /* Response cleanup must not obscure the bounded HTTP failure. */ }
           throw Object.assign(fail('WALLET_MINER_HTTP_REFUSED'), { minerPhase: url.pathname.slice('/session/'.length), minerHttpStatus: response.status });
         }
         return response;
       }
-      catch (error) { recoveryBlocked = true; throw error; }
+      catch (error) { if (error?.code !== 'WALLET_MINER_CHANNEL_NOT_VISIBLE') recoveryBlocked = true; throw error; }
     };
     const dispose = async () => {
       if (disposed) return;
@@ -167,7 +202,9 @@ export class WalletSdkAdapter {
         if (![200, 401, 403].includes(response.status) || typeof advertisedChallenge !== 'string'
           || !advertisedChallenge.trim() || advertisedChallenge.length > 4096 || /[\x00-\x1f\x7f]/.test(advertisedChallenge)) throw fail('WALLET_MINER_NOT_READY');
       } catch { throw fail('WALLET_MINER_NOT_READY'); }
-      rawFetch = this.minerFetch(draft.endpoint, { allowPost: true });
+      // Match the SDK's session HTTP deadline. A shorter inner timeout would
+      // abort a valid slow inference before the official transport can finish.
+      rawFetch = this.minerFetch(draft.endpoint, { allowPost: true, timeoutMs: 60000 });
       const options = { api, signer: { address: agentAddress, signer: { signPayload: () => { throw fail('WALLET_UNAPPROVED_SIGN'); } } },
         miner, endpoint: draft.endpoint, model: draft.model, prompt: draft.prompt,
         maxFlop: BigInt(draft.maxCostRaw), maxTokens: 700, maxDurationSeconds: 1200, via: 'force',
@@ -197,7 +234,10 @@ export class WalletSdkAdapter {
           assertActive();
         },
         onVerified: async (receipt, settlement) => {
-          assertActive(); await hooks.saveVerified(receipt, settlement); claim = settlement; verifiedReceipt = receipt; verificationPending = false;
+          assertActive();
+          const reply = new TextDecoder().decode(sdk.decodeTextTurnOutput(receipt.output));
+          await hooks.saveVerified(receipt, settlement, reply);
+          claim = settlement; verifiedReceipt = receipt; verificationPending = false;
         } };
       const rt = await bounded(sdk.createDirectSessionRuntime(options));
       rt.chain = new sdk.ComputeChannelChainClient({ submit: (pallet, method, args) => submitForAccount(agentAddress, async () => {
@@ -277,12 +317,35 @@ export class WalletSdkAdapter {
         return transport;
       };
       rt.open = async (id, key) => {
-        try { return await sdk.notifyMinerOpen(draft.endpoint, id, key.publicKey, {}, AbortSignal.timeout(60000), signedHeaders(id, key), safeFetch, { waitMs: 0, intervalMs: 0 }); }
+        const deadline = this.now() + OPEN_VISIBILITY_WAIT_MS;
+        const openSignal = AbortSignal.any([abort.signal, AbortSignal.timeout(OPEN_VISIBILITY_WAIT_MS)]);
+        try {
+          for (;;) {
+            try { return await sdk.notifyMinerOpen(draft.endpoint, id, key.publicKey, {}, openSignal, signedHeaders(id, key), safeFetch, { waitMs: 0, intervalMs: 0 }); }
+            catch (error) {
+              if (error?.code !== 'WALLET_MINER_CHANNEL_NOT_VISIBLE') throw error;
+              if (openAttempt >= OPEN_VISIBILITY_ATTEMPTS || this.now() + OPEN_VISIBILITY_INTERVAL_MS > deadline) {
+                throw Object.assign(fail('WALLET_MINER_HTTP_REFUSED'), { minerPhase: 'open', minerHttpStatus: 400 });
+              }
+              // No channel opening or inference is replayed: this exact refusal
+              // precedes the worker's host creation. Fresh auth is signed per call.
+              await new Promise((resolve, reject) => {
+                const aborted = () => { clearTimeout(timer); openSignal.removeEventListener('abort', aborted);
+                  reject(fail(openSignal.reason?.name === 'TimeoutError' ? 'MINER_REQUEST_TIMEOUT' : 'WALLET_EXECUTION_STOPPED')); };
+                const timer = setTimeout(() => { openSignal.removeEventListener('abort', aborted); resolve(); }, OPEN_VISIBILITY_INTERVAL_MS);
+                openSignal.addEventListener('abort', aborted, { once: true });
+                if (openSignal.aborted) aborted();
+              });
+              assertActive();
+            }
+          }
+        }
         catch (error) {
           recoveryBlocked = true;
           const code = error && typeof error === 'object' ? Object.getOwnPropertyDescriptor(error, 'code')?.value
             ?? Object.getOwnPropertyDescriptor(error, 'message')?.value : undefined;
-          if (['WALLET_MINER_HTTP_REFUSED', 'MINER_REQUEST_ABORTED', 'MINER_NETWORK_UNAVAILABLE', 'MINER_DNS_REFUSED',
+          if (['WALLET_MINER_HTTP_REFUSED', 'MINER_REQUEST_ABORTED', 'MINER_REQUEST_TIMEOUT', 'MINER_NETWORK_UNAVAILABLE', 'MINER_DNS_REFUSED',
+            'MINER_RESPONSE_TOO_LARGE', 'MINER_RESPONSE_REFUSED', 'MINER_REQUEST_TOO_LARGE',
             'MINER_REDIRECT_REFUSED', 'WALLET_MINER_PATH_REFUSED', 'WALLET_MINER_POST_ALREADY_ATTEMPTED',
             'WALLET_EXECUTION_STOPPED', 'WALLET_READ_TIMEOUT'].includes(code)) throw error;
           throw Object.assign(fail('WALLET_MINER_OPEN_FAILED'), { cause: error, minerPhase: 'open' });

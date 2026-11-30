@@ -37,7 +37,8 @@ async function harness(options = {}) {
         await hooks.beforeWrite('chain-submit', { txHash: `0x${'12'.repeat(32)}` }); calls.chain++;
         if (options.failAfterChain) throw options.afterChainError ?? new Error('SECRET ambiguous network details');
         for (const path of ['/session/open', '/session/turn', '/session/ack', '/session/checkpoint', '/session/close']) { await hooks.beforeWrite('miner-post', { path }); calls.post++; }
-        await hooks.saveVerified({ output: '0x01' }, { agentReceiptSig: '0x02' });
+        await hooks.saveVerified({ output: '0x01' }, { agentReceiptSig: '0x02' }, options.verifiedReply);
+        if (options.failAfterVerify) throw new Error('PRIVATE_LATE_SETTLEMENT_FAILURE');
         if (options.duplicatePost) await hooks.beforeWrite('miner-post', { path: '/session/turn' });
         return { reply: 'Fixture verified reply.', settlementVerification: 'FINALIZED_EXACT', observation: { kind: 'SETTLED', txHash: `0x${'d1'.repeat(32)}` } };
       }, async dispose() { calls.dispose++; if (options.disposeError) throw new Error('Fixture cleanup failure'); } };
@@ -383,6 +384,93 @@ test('finalized settlement recovered without an answer never claims complete inf
     assert.equal(recovered.settlementVerification, 'FINALIZED_EXACT'); assert.equal(recovered.receiptStatus, 'settled');
     assert.equal((await h.service.status()).spendingFrozen, false);
     assert.deepEqual({ signature: h.calls.signature, chain: h.calls.chain, post: h.calls.post }, before);
+  } finally { await h.cleanup(); }
+});
+
+test('a verified answer survives a later payment failure and restart reconciliation completes without replay', async () => {
+  const reply = 'TCLK_TEST_OK | result=42';
+  const h = await harness({ verifiedReply: reply, failAfterVerify: true });
+  try {
+    const run = await h.wallet.prepare(draft()); const unknown = await approve(h, run);
+    assert.equal(unknown.status, 'UNKNOWN'); assert.equal(unknown.output, reply);
+    assert.equal(unknown.receiptStatus, 'verified'); assert.notEqual(unknown.settlementVerification, 'FINALIZED_EXACT');
+    const stored = await h.service.store.read(run.id);
+    assert.deepEqual(stored.privateReceipt, { output: '0x01' });
+    assert.deepEqual(stored.privateClaim, { agentReceiptSig: '0x02' });
+    assert.doesNotMatch(JSON.stringify(unknown), /privateReceipt|privateClaim|agentReceiptSig|PRIVATE_LATE|sessionSeed/);
+    assert.doesNotMatch(JSON.stringify(await h.service.status()), /privateReceipt|privateClaim|agentReceiptSig|PRIVATE_LATE|sessionSeed/);
+    const before = { ...h.calls }; const restarted = h.restart();
+    const retained = await restarted.progress({ id: run.id });
+    assert.equal(retained.status, 'UNKNOWN'); assert.equal(retained.output, reply); assert.equal(retained.receiptStatus, 'verified');
+    h.adapter.reconcile = async ({ claim }) => {
+      h.calls.reconcile++; assert.deepEqual(claim, stored.privateClaim);
+      return { kind: 'SETTLED', settlementVerification: 'FINALIZED_EXACT', channelId: run.walletPlan.channelId };
+    };
+    const complete = await restarted.reconcile({ id: run.id });
+    assert.equal(complete.status, 'COMPLETE'); assert.equal(complete.output, reply);
+    assert.equal(complete.receiptStatus, 'settled'); assert.equal(complete.settlementVerification, 'FINALIZED_EXACT');
+    assert.doesNotMatch(JSON.stringify(complete), /privateReceipt|privateClaim|agentReceiptSig|sessionSeed/);
+    assert.equal(h.calls.reconcile, before.reconcile + 1);
+    for (const key of ['prepare', 'signature', 'chain', 'post']) assert.equal(h.calls[key], before[key]);
+    await assert.rejects(restarted.run({ id: run.id, approvalHash: run.approvalHash }), /RUN_ALREADY_ATTEMPTED/);
+    for (const key of ['prepare', 'signature', 'chain', 'post']) assert.equal(h.calls[key], before[key]);
+  } finally { await h.cleanup(); }
+});
+
+test('only identical sequential session-open visibility retries extend the durable write journal', async () => {
+  const h = await harness(); const bodySha256 = digest('exact fixture open body');
+  const retry = attempt => ({ path: '/session/open', bodySha256, retryReason: 'CHANNEL_NOT_VISIBLE', attempt });
+  try {
+    const run = await h.wallet.prepare(draft());
+    await h.wallet.update(run.id, stored => { stored.walletAttempted = true; stored.status = 'WALLET_RUNNING'; });
+    await h.wallet.beforeWrite(run.id, 'miner-post', { path: '/session/open', bodySha256, attempt: 1 });
+    await h.wallet.beforeWrite(run.id, 'miner-post', retry(2));
+    const two = (await h.service.store.read(run.id)).journal;
+    assert.deepEqual(two.map(({ path, bodySha256: hash, attempt, retryReason }) => ({ path, hash, attempt, retryReason })), [
+      { path: '/session/open', hash: bodySha256, attempt: 1, retryReason: undefined },
+      { path: '/session/open', hash: bodySha256, attempt: 2, retryReason: 'CHANNEL_NOT_VISIBLE' },
+    ]);
+    for (const metadata of [
+      { ...retry(3), bodySha256: digest('changed body') },
+      { ...retry(3), bodySha256: 'A'.repeat(64) },
+      { ...retry(3), bodySha256: 'short' },
+      { ...retry(3), attempt: 2 }, { ...retry(3), attempt: 4 }, { ...retry(3), attempt: '3' },
+      { path: '/session/open', bodySha256, attempt: 3 },
+      { ...retry(3), retryReason: 'GENERIC_RETRY' },
+      { ...retry(3), path: '/session/turn' },
+      { ...retry(3), path: '/session/unknown' },
+    ]) {
+      await assert.rejects(h.wallet.beforeWrite(run.id, 'miner-post', metadata), /RUN_ALREADY_ATTEMPTED|WALLET_REQUEST_INVALID/);
+      assert.deepEqual((await h.service.store.read(run.id)).journal, two);
+    }
+    for (let attempt = 3; attempt <= 31; attempt++) await h.wallet.beforeWrite(run.id, 'miner-post', retry(attempt));
+    const maximum = (await h.service.store.read(run.id)).journal;
+    assert.equal(maximum.length, 31); assert.equal(maximum.at(-1).attempt, 31);
+    await assert.rejects(h.wallet.beforeWrite(run.id, 'miner-post', retry(32)), /RUN_ALREADY_ATTEMPTED/);
+    assert.deepEqual((await h.service.store.read(run.id)).journal, maximum);
+    assert.deepEqual([h.calls.signature, h.calls.chain, h.calls.post], [0, 0, 0]);
+  } finally { await h.cleanup(); }
+});
+
+test('session-open retries cannot resume legacy unhashed opens or follow any later miner request', async () => {
+  const h = await harness(); const bodySha256 = digest('exact fixture open body');
+  try {
+    for (const laterPath of [null, '/session/turn', '/session/ack', '/session/checkpoint', '/session/close']) {
+      const run = await h.wallet.prepare(draft());
+      await h.wallet.update(run.id, stored => { stored.walletAttempted = true; stored.status = 'WALLET_RUNNING'; });
+      await h.wallet.beforeWrite(run.id, 'miner-post', { path: '/session/open', ...(laterPath ? { bodySha256, attempt: 1 } : {}) });
+      if (laterPath) await h.wallet.beforeWrite(run.id, 'miner-post', { path: laterPath });
+      const before = (await h.service.store.read(run.id)).journal;
+      await assert.rejects(h.wallet.beforeWrite(run.id, 'miner-post', {
+        path: '/session/open', bodySha256, retryReason: 'CHANNEL_NOT_VISIBLE', attempt: 2,
+      }), /RUN_ALREADY_ATTEMPTED/);
+      assert.deepEqual((await h.service.store.read(run.id)).journal, before);
+      if (laterPath) {
+        await assert.rejects(h.wallet.beforeWrite(run.id, 'miner-post', { path: laterPath }), /RUN_ALREADY_ATTEMPTED/);
+        assert.deepEqual((await h.service.store.read(run.id)).journal, before);
+      }
+    }
+    assert.deepEqual([h.calls.signature, h.calls.chain, h.calls.post], [0, 0, 0]);
   } finally { await h.cleanup(); }
 });
 

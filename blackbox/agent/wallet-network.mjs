@@ -3,7 +3,9 @@ import { request as httpsRequest } from 'node:https';
 import { isIP } from 'node:net';
 
 const MAX_REQUEST_BYTES = 256 * 1024;
-const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
+// Match the pinned FLOP SDK's receipt/proof response budget. Large verified
+// turns must reach the SDK parser instead of failing at a smaller local cap.
+const MAX_RESPONSE_BYTES = 32 * 1024 * 1024;
 const POST_PATHS = new Set(['/session/open', '/session/turn', '/session/ack', '/session/checkpoint', '/session/close']);
 const FORBIDDEN_HEADERS = new Set(['host', 'connection', 'content-length', 'transfer-encoding', 'upgrade', 'expect', 'te', 'trailer',
   'proxy-authorization', 'proxy-connection', 'cookie', 'origin', 'referer', 'accept-encoding']);
@@ -93,17 +95,23 @@ export function createMinerFetch(endpoint, { resolver = lookup, requester = http
     if (headerBytes > 16384) throw fail('MINER_REQUEST_REFUSED');
     headers.set('accept-encoding', 'identity');
     if (body) headers.set('content-length', String(body.byteLength));
-    const controller = new AbortController(); const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const controller = new AbortController(); let abortCode;
+    const abortRequest = code => {
+      if (controller.signal.aborted) return;
+      abortCode = code; controller.abort();
+    };
+    const timer = setTimeout(() => abortRequest('MINER_REQUEST_TIMEOUT'), timeoutMs);
     let externalAbort;
     try {
       if (options.signal) {
         if (typeof options.signal.addEventListener !== 'function') throw fail('MINER_REQUEST_REFUSED');
-        externalAbort = () => controller.abort(); options.signal.addEventListener('abort', externalAbort, { once: true });
-        if (options.signal.aborted) controller.abort();
+        externalAbort = () => abortRequest(options.signal.reason?.name === 'TimeoutError' ? 'MINER_REQUEST_TIMEOUT' : 'MINER_REQUEST_ABORTED');
+        options.signal.addEventListener('abort', externalAbort, { once: true });
+        if (options.signal.aborted) externalAbort();
       }
       const signal = controller.signal;
       const pinned = await resolvePublic(target.host, resolver, signal);
-      if (signal.aborted) throw fail('MINER_REQUEST_ABORTED');
+      if (signal.aborted) throw fail(abortCode ?? 'MINER_REQUEST_ABORTED');
       return await new Promise((resolve, reject) => {
         let req; let settled = false;
         const finish = (error, value) => {
@@ -112,7 +120,7 @@ export function createMinerFetch(endpoint, { resolver = lookup, requester = http
           if (error) reject(error); else resolve(value);
         };
         const refused = code => { finish(fail(code)); req?.destroy?.(); };
-        const aborted = () => refused('MINER_REQUEST_ABORTED');
+        const aborted = () => refused(abortCode ?? 'MINER_REQUEST_ABORTED');
         signal.addEventListener('abort', aborted, { once: true });
         try {
           req = requester({ protocol: 'https:', hostname: target.host, port: target.port, path: url.pathname, method,
@@ -150,11 +158,15 @@ export function createMinerFetch(endpoint, { resolver = lookup, requester = http
             });
           });
           if (!req || typeof req.on !== 'function' || typeof req.end !== 'function' || typeof req.destroy !== 'function') throw fail('MINER_NETWORK_UNAVAILABLE');
-          req.on('error', () => refused(signal.aborted ? 'MINER_REQUEST_ABORTED' : 'MINER_NETWORK_UNAVAILABLE'));
+          req.on('error', () => refused(signal.aborted ? abortCode ?? 'MINER_REQUEST_ABORTED' : 'MINER_NETWORK_UNAVAILABLE'));
           if (signal.aborted) return aborted();
           req.end(body);
         } catch { refused('MINER_NETWORK_UNAVAILABLE'); }
       });
+    } catch (error) {
+      // DNS cancellation uses its own signal race, before a request exists.
+      if (controller.signal.aborted && error?.message === 'MINER_REQUEST_ABORTED') throw fail(abortCode ?? 'MINER_REQUEST_ABORTED');
+      throw error;
     } finally {
       clearTimeout(timer);
       if (externalAbort) options.signal.removeEventListener('abort', externalAbort);

@@ -126,6 +126,10 @@ const ERROR_COPY = Object.freeze({
   MINER_DNS_REFUSED: 'The miner address was not accepted as a public HTTPS destination.',
   MINER_NETWORK_UNAVAILABLE: 'The miner connection failed. Check the original run; its payment status is separate.',
   MINER_REQUEST_ABORTED: 'The miner request was interrupted. The existing session payment may remain locked. Check status only reads the original session; it does not retry work or send a refund transaction.',
+  MINER_REQUEST_TIMEOUT: 'The miner did not finish its HTTP response before the request deadline. Check the original session payment status before starting another run.',
+  MINER_RESPONSE_TOO_LARGE: 'The miner response exceeded the FLOP SDK response limit. Check the original session payment status.',
+  MINER_RESPONSE_REFUSED: 'The miner returned an invalid HTTP response. Check the original session payment status.',
+  MINER_REQUEST_TOO_LARGE: 'The session request exceeded the transport body limit. Check the original session payment status.',
 });
 const RECEIPT_COPY = Object.freeze({
   UNVERIFIED: 'The gateway payment record is unverified. A model response alone is not settlement evidence.',
@@ -375,6 +379,9 @@ export function createAgentApp({ document, location, history, sessionStorage, fe
     const publicErrorCode = typeof run.errorCode === 'string' && Object.hasOwn(ERROR_COPY, run.errorCode) ? run.errorCode : null;
     const minerFailure = minerHttpFailure(run);
     const channelObservation = walletChannelObservation(run);
+    const verifiedWalletOutput = run.funding === 'wallet' && run.receiptStatus === 'verified'
+      && typeof run.output === 'string' && run.output.length > 0;
+    const openVisibilityWaits = Math.max(0, (run.journal ?? []).filter(item => item.kind === 'miner-post' && item.path === '/session/open').length - 1);
     let [label, explanation] = run.funding === 'wallet' && run.status === 'PAYMENT_REPORTED'
       ? ['Payment finalized · output unavailable', 'The exact settlement was matched in finalized Testnet history, but the model response was not recovered. This session will not be sent again. Reward credit remains unverified.']
       : STATUS_COPY[run.status] ?? ['Status unverified', 'Check the run record. It will not be retried automatically.'];
@@ -385,10 +392,18 @@ export function createAgentApp({ document, location, history, sessionStorage, fe
     } else if (run.funding === 'wallet' && run.status === 'UNKNOWN') {
       label = 'Wallet outcome unknown';
       explanation = 'The wallet session outcome is unconfirmed. A chain submission or miner request may have happened. Check this original record and its stored error code. This operation will not be resubmitted; a new run requires separate review and approval. No automatic retry was made.';
-      if (publicErrorCode === 'MINER_REQUEST_ABORTED') explanation += ` ${ERROR_COPY.MINER_REQUEST_ABORTED}`;
+      if (['MINER_REQUEST_ABORTED', 'MINER_REQUEST_TIMEOUT', 'MINER_RESPONSE_TOO_LARGE', 'MINER_RESPONSE_REFUSED', 'MINER_REQUEST_TOO_LARGE'].includes(publicErrorCode)) explanation += ` ${ERROR_COPY[publicErrorCode]}`;
       else if (minerFailure) explanation += ` Miner refused ${minerFailure.label} (HTTP ${minerFailure.status}).`;
       else if (['WALLET_MINER_HTTP_REFUSED', 'WALLET_MINER_OPEN_FAILED', 'WALLET_MINER_ACK_TIMEOUT', 'WALLET_AUTOMATIC_RECOVERY_REFUSED'].includes(publicErrorCode)) explanation += ` ${ERROR_COPY[publicErrorCode]}`;
       if (channelObservation) explanation += ` ${channelObservation.explanation}`;
+    }
+    if (verifiedWalletOutput && ['WALLET_RUNNING', 'UNKNOWN'].includes(run.status)) {
+      label = run.status === 'UNKNOWN' ? 'Response saved · payment unknown' : 'Response saved · payment pending';
+      explanation = `The model response was verified and saved. Payment finality is still unconfirmed. ${explanation}`;
+    }
+    if (openVisibilityWaits > 0) {
+      explanation = explanation.replace('No automatic retry was made.', 'No task or payment was automatically restarted.');
+      explanation += ` The worker initially could not see the channel; its opening notification was checked again ${openVisibilityWaits} ${openVisibilityWaits === 1 ? 'time' : 'times'}.`;
     }
     byId('result-empty').hidden = true; byId('run-preview').hidden = false;
     byId('result-title').textContent = run.status === 'PREPARED' ? 'One final check.' : run.status === 'OUTPUT_RECEIVED' ? 'Your response is ready.' : label;
@@ -409,8 +424,9 @@ export function createAgentApp({ document, location, history, sessionStorage, fe
     if (run.funding === 'wallet') {
       const plan = run.walletPlan ?? {};
       factRows(byId('run-facts'), [['Payment source', 'Your FLOP Testnet wallet'], ['Account', plan.agentAddress], ['Miner', plan.miner], ['Endpoint', plan.endpoint], ['Model', run.model], ['Escrow (full payment)', `${run.maxCostFlop} FLOP`], ['Minimum escrow (read)', `${flopFromRaw(plan.minimumEscrowRaw) ?? '—'} FLOP`], ['Estimated chain fee', `${flopFromRaw(plan.feeEstimateRaw) ?? '—'} FLOP`], ['Fee allowance', `${run.feeAllowanceFlop} FLOP (not an on-chain cap)`], ['Channel lifetime', `${plan.maxDuration ?? '—'} blocks`], ['Model hash', plan.modelHash], ['Channel', plan.channelId], ['Approval expires', run.approvalExpiresAt]]);
-      factRows(byId('record-facts'), [['Run ID', run.id], ['Status', run.status], ['Stored error code', publicErrorCode ?? 'Not available'], ...(minerFailure ? [['Miner request phase', minerFailure.label], ['Miner HTTP status', minerFailure.status]] : []), ['Channel', plan.channelId], ...(channelObservation ? [['Observed channel state', channelObservation.state], ['Observed finalized block', channelObservation.block], ['Observed history', channelObservation.history]] : []), ['Finality', run.settlementVerification === 'FINALIZED_EXACT' ? 'Exact finalized event matched' : 'Not verified'], ['Reward credit', 'Unverified'], ['Automatic retries', '0'], ['Wallet signature requests', (run.journal ?? []).filter(item => item.kind === 'wallet-sign').length], ['Chain submission attempts', (run.journal ?? []).filter(item => item.kind === 'chain-submit').length], ['Miner HTTP attempts', (run.journal ?? []).filter(item => item.kind === 'miner-post').length]]);
+      factRows(byId('record-facts'), [['Run ID', run.id], ['Status', run.status], ['Stored error code', publicErrorCode ?? 'Not available'], ...(minerFailure ? [['Miner request phase', minerFailure.label], ['Miner HTTP status', minerFailure.status]] : []), ['Channel', plan.channelId], ...(channelObservation ? [['Observed channel state', channelObservation.state], ['Observed finalized block', channelObservation.block], ['Observed history', channelObservation.history]] : []), ['Finality', run.settlementVerification === 'FINALIZED_EXACT' ? 'Exact finalized event matched' : 'Not verified'], ['Reward credit', 'Unverified'], [openVisibilityWaits ? 'Automatic task restarts' : 'Automatic retries', '0'], ...(openVisibilityWaits ? [['Open visibility waits', openVisibilityWaits]] : []), ['Wallet signature requests', (run.journal ?? []).filter(item => item.kind === 'wallet-sign').length], ['Chain submission attempts', (run.journal ?? []).filter(item => item.kind === 'chain-submit').length], ['Miner HTTP attempts', (run.journal ?? []).filter(item => item.kind === 'miner-post').length]]);
       byId('receipt-note').hidden = false; byId('receipt-note').textContent = 'Wallet sessions open escrow, request one verified turn and attempt cooperative settlement. Any additional on-chain recovery requires a separate human action; Check status is read-only. Reward attribution is not established by a wallet connection.';
+      if (verifiedWalletOutput) byId('receipt-note').textContent = `The verified model response is saved. Payment finality is separate. ${byId('receipt-note').textContent}`;
     }
     updateControls();
   }

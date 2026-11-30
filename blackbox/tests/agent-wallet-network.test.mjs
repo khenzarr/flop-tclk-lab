@@ -6,6 +6,7 @@ import { createMinerFetch, normalizeMinerEndpoint } from '../agent/wallet-networ
 
 const ENDPOINT = 'https://miner.example';
 const PUBLIC = { address: '8.8.8.8', family: 4 };
+const { MAX_MINER_RESPONSE_BYTES } = await import(new URL('./compute-channel/transport-http.js', import.meta.resolve('@flop-labs/sdk')));
 
 function harness({ answers = [PUBLIC], status = 200, headers = {}, chunks = ['{"fixture":true}'], stalled = false } = {}) {
   const calls = []; let resolutions = 0;
@@ -17,7 +18,7 @@ function harness({ answers = [PUBLIC], status = 200, headers = {}, chunks = ['{"
       calls.push({ options, body });
       if (stalled) return;
       queueMicrotask(() => {
-        const response = Readable.from(chunks.map(chunk => Buffer.from(chunk)));
+        const response = Readable.from(chunks.map(chunk => Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)));
         response.statusCode = status; response.headers = headers; callback(response);
       });
     };
@@ -88,12 +89,23 @@ test('explicit write transport permits only the SDK session paths and a bounded 
 
 test('redirects, oversized or encoded responses never reach an SDK caller', async () => {
   for (const fixture of [{ status: 302, headers: { location: 'https://127.0.0.1/private' }, error: 'MINER_REDIRECT_REFUSED' },
-    { headers: { 'content-length': String(2 * 1024 * 1024 + 1) }, error: 'MINER_RESPONSE_TOO_LARGE' },
-    { chunks: ['x'.repeat(1024 * 1024), 'x'.repeat(1024 * 1024 + 1)], error: 'MINER_RESPONSE_TOO_LARGE' },
+    { headers: { 'content-length': String(MAX_MINER_RESPONSE_BYTES + 1) }, error: 'MINER_RESPONSE_TOO_LARGE' },
+    { chunks: [Buffer.alloc(MAX_MINER_RESPONSE_BYTES), Buffer.alloc(1)], error: 'MINER_RESPONSE_TOO_LARGE' },
     { headers: { 'content-encoding': 'gzip' }, error: 'MINER_RESPONSE_TOO_LARGE' }]) {
     const h = harness(fixture); const fetcher = createMinerFetch(ENDPOINT, h);
     await assert.rejects(() => fetcher(`${ENDPOINT}/session/info`), new RegExp(fixture.error));
     assert.equal(h.calls.length, 1);
+  }
+});
+
+test('SDK-sized receipt responses above the old local cap remain readable through the exact SDK boundary', async () => {
+  for (const size of [2 * 1024 * 1024 + 1, MAX_MINER_RESPONSE_BYTES]) {
+    const payload = Buffer.alloc(size, 65);
+    const h = harness({ headers: { 'content-length': String(size) }, chunks: [payload] });
+    const response = await createMinerFetch(ENDPOINT, h)(`${ENDPOINT}/session/info`);
+    const received = new Uint8Array(await response.arrayBuffer());
+    assert.equal(received.byteLength, size); assert.equal(received[0], 65); assert.equal(received.at(-1), 65);
+    assert.equal(h.calls.length, 1); assert.equal(h.resolutions(), 1);
   }
 });
 
@@ -105,9 +117,24 @@ test('abort and timeout stop waiting without retry or alternate DNS resolution',
   await assert.rejects(() => pending, /MINER_REQUEST_ABORTED/);
   assert.equal(h.calls.length, 1); assert.equal(h.resolutions(), 1);
   const timeout = harness({ stalled: true });
-  await assert.rejects(() => createMinerFetch(ENDPOINT, { ...timeout, timeoutMs: 100 })(`${ENDPOINT}/session/info`), /MINER_REQUEST_ABORTED/);
+  await assert.rejects(() => createMinerFetch(ENDPOINT, { ...timeout, timeoutMs: 100 })(`${ENDPOINT}/session/info`), /MINER_REQUEST_TIMEOUT/);
   assert.equal(timeout.calls.length, 1);
   const dns = harness();
-  await assert.rejects(() => createMinerFetch(ENDPOINT, { ...dns, resolver: () => new Promise(() => {}), timeoutMs: 100 })(`${ENDPOINT}/session/info`), /MINER_REQUEST_ABORTED/);
+  await assert.rejects(() => createMinerFetch(ENDPOINT, { ...dns, resolver: () => new Promise(() => {}), timeoutMs: 100 })(`${ENDPOINT}/session/info`), /MINER_REQUEST_TIMEOUT/);
   assert.equal(dns.calls.length, 0);
+});
+
+test('SDK deadline aborts stay distinguishable from explicit cancellation even during DNS', async () => {
+  for (const duringDns of [false, true]) {
+    const h = harness({ stalled: true });
+    const fetcher = createMinerFetch(ENDPOINT, { ...h, timeoutMs: 1000,
+      ...(duringDns ? { resolver: () => new Promise(() => {}) } : {}) });
+    await assert.rejects(fetcher(`${ENDPOINT}/session/info`, { signal: AbortSignal.timeout(100) }), /MINER_REQUEST_TIMEOUT/);
+    assert.equal(h.calls.length, duringDns ? 0 : 1);
+  }
+  const h = harness(); const controller = new AbortController();
+  const pending = createMinerFetch(ENDPOINT, { ...h, resolver: () => new Promise(() => {}), timeoutMs: 1000 })(`${ENDPOINT}/session/info`, { signal: controller.signal });
+  controller.abort();
+  await assert.rejects(pending, /MINER_REQUEST_ABORTED/);
+  assert.equal(h.calls.length, 0);
 });

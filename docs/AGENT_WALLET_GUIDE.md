@@ -71,11 +71,15 @@ Select **Confirm and run** only when the preview is correct. The wallet asks you
 
 After approval, the Runner can submit that transaction once, wait for the miner's channel acknowledgement, request one verified turn from the chosen miner and attempt cooperative settlement. A channel in **PendingAck** has not been accepted by the miner; a channel in **Open** has been acknowledged, but this alone proves neither inference nor payment. The Runner will not automatically start another session or request another chain signature. Refusing the wallet prompt does not trigger a replacement request.
 
+The miner may briefly read a chain node that is behind the opening transaction. Only its exact HTTP 400 `channel not found on-chain` refusal allows the same opening notification to be sent again, with fresh authentication, for up to 60 seconds. Each attempt is recorded. This does not repeat the wallet transaction or inference; any other refusal or uncertain response stops the attempt.
+
 **This step spends test funds.** It is deliberately separate from connecting and reviewing.
 
 ## 6. Read the result and payment record
 
 Read **Model response**, then open **Run record** or **My runs**.
+
+Once the model response is verified, it is saved before payment acknowledgement. If later acknowledgement or settlement fails, the answer remains visible as **Response saved · payment unknown**. This does not establish settlement; **Check status** can subsequently match the exact finalized payment without repeating the task.
 
 | Status | Meaning / next action |
 | --- | --- |

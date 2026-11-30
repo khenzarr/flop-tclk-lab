@@ -888,6 +888,28 @@ test('old wallet history does not block connection or a large independently revi
   assert.doesNotMatch(h.elements.get('connection-copy').textContent, /paused|blocked/); h.app.dispose();
 });
 
+test('verified wallet output remains visible while payment is unknown and visibility notifications are counted separately', async () => {
+  const run = { ...baseRun, funding: 'wallet', status: 'UNKNOWN', output: '<b>A verified answer</b>', receiptStatus: 'verified',
+    errorCode: 'MINER_REQUEST_TIMEOUT', settlementVerification: 'NOT_VERIFIED', walletPlan: {},
+    journal: [{ kind: 'wallet-sign' }, { kind: 'chain-submit' }, { kind: 'miner-post', path: '/session/open' },
+      { kind: 'miner-post', path: '/session/open' }, { kind: 'miner-post', path: '/session/turn' }] };
+  const h = await harness({ initialRuns: [run] });
+  try {
+    await h.elements.get('history-list').children[0].listeners.click();
+    assert.equal(h.elements.get('run-output').hidden, false);
+    assert.equal(h.elements.get('output-text').textContent, run.output);
+    assert.equal(h.elements.get('output-text').children.length, 0);
+    assert.equal(h.elements.get('run-status').textContent, 'Response saved · payment unknown');
+    assert.match(h.elements.get('run-explanation').textContent, /verified and saved.*Payment finality is still unconfirmed/);
+    assert.match(h.elements.get('run-explanation').textContent, /did not finish its HTTP response/);
+    assert.match(h.elements.get('run-explanation').textContent, /opening notification was checked again 1 time/);
+    const facts = h.elements.get('record-facts').children.flatMap(row => row.children.map(node => node.textContent)).join(' ');
+    assert.match(facts, /Automatic task restarts 0 Open visibility waits 1.*Wallet signature requests 1.*Chain submission attempts 1.*Miner HTTP attempts 3/);
+    assert.equal(h.calls.length, 1);
+    assert.equal(run.settlementVerification, 'NOT_VERIFIED');
+  } finally { h.app.dispose(); }
+});
+
 test('wallet account-read errors retain their cause instead of appearing as extension rejection', async () => {
   const address = '5'.repeat(48);
   for (const [code, expected] of [['WALLET_NETWORK_UNAVAILABLE', /account or balance read is unavailable/], ['WALLET_READ_TIMEOUT', /required read timed out/]]) {

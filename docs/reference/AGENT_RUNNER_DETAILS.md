@@ -38,6 +38,9 @@ Cooperative settlement pays the full approved escrow, including protocol burn. C
 - Gateway credential quotas, miner minimum escrow, chain fees and available wallet balance remain separate requirements. Removing the local daily cap does not change them or authorize a background run.
 - The approved per-request cap is also sent to the gateway.
 - There are no automatic paid retries or background inference loops.
+- The session transport uses the SDK's 60-second HTTP deadline and 32 MiB response limit. Deadline expiry is distinct from explicit cancellation.
+- Only an exact HTTP 400 `channel not found on-chain` opening refusal can repeat the identical `/session/open` notification, every two seconds for at most 60 seconds and 31 attempts. Each HTTP attempt is journaled. No wallet transaction, inference turn or ambiguous response is replayed.
+- Verified output is persisted before acknowledgement and remains available when later payment confirmation fails; output alone never establishes finalized payment.
 - An uncertain request remains in history without blocking a new independent run. Each new run requires its own review and approval and can incur a separate payment; it does not retry, refund or resolve the original operation.
 - **Check status** reads the original gateway receipt or finalized wallet-channel history; it does not resend inference.
 - After a restart, reconnect the original gateway key to inspect an existing request. A different key is not treated as the same authority.
