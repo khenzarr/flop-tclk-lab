@@ -39,7 +39,9 @@ export function classifyWalletFailure(error, fallback = 'WALLET_EXECUTION_REFUSE
       const code = ownData(value, key);
       if (typeof code !== 'string' || !safeCodes.has(code)) continue;
       const minimum = code === 'WALLET_ESCROW_TOO_LOW' ? ownData(value, 'minimumEscrowRaw') : undefined;
-      const result = { code, ...(typeof minimum === 'string' && /^[1-9][0-9]{0,39}$/.test(minimum) ? { minimumEscrowRaw: minimum } : {}) };
+      const fee = code === 'WALLET_FEE_ALLOWANCE_EXCEEDED' ? ownData(value, 'feeEstimateRaw') : undefined;
+      const result = { code, ...(typeof minimum === 'string' && /^[1-9][0-9]{0,39}$/.test(minimum) ? { minimumEscrowRaw: minimum } : {}),
+        ...(typeof fee === 'string' && /^[1-9][0-9]{0,39}$/.test(fee) ? { feeEstimateRaw: fee } : {}) };
       if (!genericFailureCodes.has(code)) return result;
       generic ??= result;
     }
@@ -157,7 +159,8 @@ export class WalletService {
       const failure = classifyWalletFailure(error, 'WALLET_PREPARATION_REFUSED');
       const value = await this.update(id, run => { if (!pendingSpend(run) && !['CANCELED', 'REJECTED'].includes(run.status)) { run.status = 'REJECTED'; run.errorCode = failure.code; } });
       if (value.status === 'REJECTED') throw Object.assign(new Error(value.errorCode, { cause: error }),
-        value.errorCode === 'WALLET_ESCROW_TOO_LOW' && failure.minimumEscrowRaw ? { minimumEscrowRaw: failure.minimumEscrowRaw } : {});
+        value.errorCode === 'WALLET_ESCROW_TOO_LOW' && failure.minimumEscrowRaw ? { minimumEscrowRaw: failure.minimumEscrowRaw } : {},
+        value.errorCode === 'WALLET_FEE_ALLOWANCE_EXCEEDED' && failure.feeEstimateRaw ? { feeEstimateRaw: failure.feeEstimateRaw } : {});
       throw error;
     }
   }

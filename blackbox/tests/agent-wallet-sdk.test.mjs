@@ -176,7 +176,9 @@ test('fee growth while the wallet prompt is pending is rechecked after signing a
   assert.equal(h.counts.feeReads, 2); assert.equal(h.counts.broadcast, 0);
   h.advanceChain({ block: 101n, fee: 101n });
   release();
-  await assert.rejects(() => executing, /WALLET_FEE_ALLOWANCE_EXCEEDED/);
+  await assert.rejects(() => executing, error => {
+    assert.equal(error.code, 'WALLET_FEE_ALLOWANCE_EXCEEDED'); assert.equal(error.feeEstimateRaw, '101'); return true;
+  });
   assert.equal(h.counts.feeReads, 3); assert.deepEqual(h.counts.hooks, ['wallet-sign']);
   assert.equal(h.counts.signature, 1); assert.equal(h.counts.broadcast, 0); assert.equal(h.counts.posts, 0);
   await assert.rejects(() => prepared.execute(), /WALLET_RUN_ALREADY_ATTEMPTED/);
@@ -189,11 +191,21 @@ test('automatic SDK recovery calls are refused without signing or broadcasting',
   assert.equal(h.counts.signature, 0); assert.equal(h.counts.broadcast, 0); assert.equal(h.counts.posts, 0);
 });
 
+test('fee growth before a wallet prompt reports the exact estimate with no signing or broadcast', async () => {
+  const h = harness(); const prepared = await h.adapter.prepare(draft, h.hooks);
+  h.advanceChain({ fee: 101n });
+  await assert.rejects(prepared.execute(), error => {
+    assert.equal(error.code, 'WALLET_FEE_ALLOWANCE_EXCEEDED'); assert.equal(error.feeEstimateRaw, '101'); return true;
+  });
+  assert.equal(h.counts.signature + h.counts.broadcast + h.counts.posts, 0); assert.deepEqual(h.counts.hooks, []);
+});
+
 test('fee allowance, minimum escrow and available balance refuse before preview or signature', async () => {
   for (const [config, changes, code] of [[{ fee: 101n }, {}, 'WALLET_FEE_ALLOWANCE_EXCEEDED'], [{}, { maxCostRaw: '1199' }, 'WALLET_ESCROW_TOO_LOW'], [{ balance: 2100n }, {}, 'WALLET_BALANCE_INSUFFICIENT']]) {
     const h = harness(config); await assert.rejects(() => h.adapter.prepare({ ...draft, ...changes }, h.hooks), error => {
       assert.match(error.message, new RegExp(code));
       if (code === 'WALLET_ESCROW_TOO_LOW') assert.equal(error.minimumEscrowRaw, '1200');
+      if (code === 'WALLET_FEE_ALLOWANCE_EXCEEDED') assert.equal(error.feeEstimateRaw, '101');
       return true;
     });
     assert.equal(h.counts.signature, 0); assert.equal(h.counts.broadcast, 0); assert.equal(h.counts.saved.length, 0);

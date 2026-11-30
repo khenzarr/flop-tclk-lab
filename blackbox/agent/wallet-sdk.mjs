@@ -161,7 +161,7 @@ export class WalletSdkAdapter {
           if (BigInt(value.escrow) < minimum) throw Object.assign(fail('WALLET_ESCROW_TOO_LOW'), { minimumEscrowRaw: minimum.toString() });
           const tx = api.tx.computeChannel.forceOpen(...args); const accountNonce = numberString(await bounded(api.rpc.system.accountNextIndex(agentAddress)));
           const fee = BigInt((await bounded(tx.paymentInfo(agentAddress, { tip: 0, nonce: accountNonce }))).partialFee.toString());
-          if (fee > BigInt(draft.maxFeeRaw)) throw fail('WALLET_FEE_ALLOWANCE_EXCEEDED');
+          if (fee > BigInt(draft.maxFeeRaw)) throw Object.assign(fail('WALLET_FEE_ALLOWANCE_EXCEEDED'), { feeEstimateRaw: fee.toString() });
           const info = await bounded(view.at.query.system.account(agentAddress));
           const frozen = BigInt(info.data.frozen?.toString() ?? '0'); const reserve = BigInt(view.at.consts.balances.existentialDeposit.toString());
           const spendable = BigInt(info.data.free.toString()) - (frozen > reserve ? frozen : reserve);
@@ -196,7 +196,7 @@ export class WalletSdkAdapter {
         const best = BigInt((await bounded(api.rpc.chain.getHeader())).number.toString());
         if (best - view.block >= 32n || BigInt(api.consts.system.blockHashCount.toString()) < 64n) throw fail('WALLET_FINALITY_STALE');
         const fee = BigInt((await bounded(tx.paymentInfo(agentAddress, { tip: 0, nonce }))).partialFee.toString());
-        if (fee > BigInt(plan.feeAllowanceRaw)) throw fail('WALLET_FEE_ALLOWANCE_EXCEEDED');
+        if (fee > BigInt(plan.feeAllowanceRaw)) throw Object.assign(fail('WALLET_FEE_ALLOWANCE_EXCEEDED'), { feeEstimateRaw: fee.toString() });
         const external = { signPayload: async payload => {
           assertActive();
           if (walletSigned || payload.method !== plan.callHex || payload.address !== agentAddress
@@ -225,7 +225,7 @@ export class WalletSdkAdapter {
           || numberString(await bounded(api.rpc.system.accountNextIndex(agentAddress))) !== nonce) throw fail('WALLET_APPROVAL_EXPIRED');
         await assertFreshHead(api, sdk, afterSigning.head, this.now());
         const afterFee = BigInt((await bounded(tx.paymentInfo(agentAddress, { tip: 0, nonce }))).partialFee.toString());
-        if (afterFee > BigInt(plan.feeAllowanceRaw)) throw fail('WALLET_FEE_ALLOWANCE_EXCEEDED');
+        if (afterFee > BigInt(plan.feeAllowanceRaw)) throw Object.assign(fail('WALLET_FEE_ALLOWANCE_EXCEEDED'), { feeEstimateRaw: afterFee.toString() });
         chainSubmitted = true;
         await oneShot('chain-submit', { channelId: plan.channelId, txHash: tx.hash.toHex(), callHex: plan.callHex,
           accountNonce: nonce, eraBirth: view.block.toString(), eraPeriod: '64' });

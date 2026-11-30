@@ -78,6 +78,18 @@ test('every wallet route requires local pairing and preserves safe wallet error 
       { minimumEscrowRaw: 'fixture-secret /private/path' }); };
     assert.deepEqual(await (await post('walletPrepare', { origin: base, authorization })).json(),
       { category: 'WALLET_ERROR', code: 'WALLET_ESCROW_TOO_LOW' });
+    agentService.walletPrepare = () => { throw Object.assign(new Error('WALLET_FEE_ALLOWANCE_EXCEEDED'),
+      { feeEstimateRaw: '12345678912345678', minimumEscrowRaw: '999', privateIntent: 'fixture-secret' }); };
+    assert.deepEqual(await (await post('walletPrepare', { origin: base, authorization })).json(),
+      { category: 'WALLET_ERROR', code: 'WALLET_FEE_ALLOWANCE_EXCEEDED', feeEstimateRaw: '12345678912345678' });
+    for (const estimate of [101, '0', '01', '-1', '1e18', '9'.repeat(41), 'fixture-secret /private/path']) {
+      agentService.walletPrepare = () => { throw Object.assign(new Error('WALLET_FEE_ALLOWANCE_EXCEEDED'), { feeEstimateRaw: estimate }); };
+      assert.deepEqual(await (await post('walletPrepare', { origin: base, authorization })).json(),
+        { category: 'WALLET_ERROR', code: 'WALLET_FEE_ALLOWANCE_EXCEEDED' });
+    }
+    agentService.walletPrepare = () => { throw Object.assign(new Error('WALLET_MODEL_UNAVAILABLE'), { feeEstimateRaw: '101' }); };
+    assert.deepEqual(await (await post('walletPrepare', { origin: base, authorization })).json(),
+      { category: 'WALLET_ERROR', code: 'WALLET_MODEL_UNAVAILABLE' });
     agentService.walletSign = () => { throw new Error('fixture-secret /private/path'); };
     assert.deepEqual(await (await post('walletSign', { origin: base, authorization })).json(),
       { category: 'WALLET_ERROR', code: 'WALLET_REQUEST_REFUSED' });

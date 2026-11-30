@@ -144,12 +144,15 @@ export function createAgentApp({ document, location, history, sessionStorage, fe
   function safeError(error, scope = '') {
     const minimum = error?.code === 'WALLET_ESCROW_TOO_LOW' && typeof error.minimumEscrowRaw === 'string'
       && /^[1-9][0-9]{0,39}$/.test(error.minimumEscrowRaw) ? flopFromRaw(error.minimumEscrowRaw) : null;
+    const feeEstimate = error?.code === 'WALLET_FEE_ALLOWANCE_EXCEEDED' && typeof error.feeEstimateRaw === 'string'
+      && /^[1-9][0-9]{0,39}$/.test(error.feeEstimateRaw) ? flopFromRaw(error.feeEstimateRaw) : null;
     const limit = dailyLimit();
     const overLimit = minimum && limit !== null && BigInt(error.minimumEscrowRaw) > limit.raw;
     const text = minimum ? `This miner currently requires at least ${minimum} FLOP in escrow. Chain fees are extra. ${overLimit
       ? `The minimum also exceeds the local daily limit of ${limit.text} FLOP. This miner cannot be used within the current limit. No amount or limit was changed.`
       : 'Choose an amount explicitly within your budget; nothing was sent.'}`
-      : error?.code === 'BUDGET_INVALID' && limit ? `${ERROR_COPY.BUDGET_INVALID} Keep it within the configured daily cap of ${limit.text} FLOP.`
+      : feeEstimate ? `The current estimated chain fee is ${feeEstimate} FLOP. Review this estimate and explicitly choose a fee allowance. Your allowance was not changed. The allowance is not an on-chain fee cap.`
+        : error?.code === 'BUDGET_INVALID' && limit ? `${ERROR_COPY.BUDGET_INVALID} Keep it within the configured daily cap of ${limit.text} FLOP.`
         : error?.code === 'DAILY_BUDGET_REACHED' && limit ? `The daily total cap of ${limit.text} FLOP was reached. You can review existing runs; the cap resets at 00:00 UTC.`
           : ERROR_COPY[error?.code] ?? 'The action could not complete. Check your local connection and FLOP access.';
     message(text, 'error'); byId('agent-message').dataset.errorCode = Object.hasOwn(ERROR_COPY, error?.code ?? '') ? error.code : '';
@@ -191,7 +194,9 @@ export function createAgentApp({ document, location, history, sessionStorage, fe
       if (response.status === 401) { sessionStorage.removeItem(SESSION_KEY); state.session = null; }
       throw Object.assign(new Error(), { code: response.status === 401 ? 'PAIRING_EXPIRED' : code,
         ...(code === 'WALLET_ESCROW_TOO_LOW' && typeof value.minimumEscrowRaw === 'string' && /^[1-9][0-9]{0,39}$/.test(value.minimumEscrowRaw)
-          ? { minimumEscrowRaw: value.minimumEscrowRaw } : {}) });
+          ? { minimumEscrowRaw: value.minimumEscrowRaw } : {}),
+        ...(code === 'WALLET_FEE_ALLOWANCE_EXCEEDED' && typeof value.feeEstimateRaw === 'string' && /^[1-9][0-9]{0,39}$/.test(value.feeEstimateRaw)
+          ? { feeEstimateRaw: value.feeEstimateRaw } : {}) });
     }
     return value;
   }

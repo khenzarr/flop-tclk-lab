@@ -2,7 +2,7 @@ import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { createPairing, CONNECTOR_HOST, CONNECTOR_PORT, tokenEqual } from '../hub/pairing.mjs';
 import { AgentService } from './service.mjs';
-import { WALLET_SAFE_CODES } from './wallet-service.mjs';
+import { classifyWalletFailure, WALLET_SAFE_CODES } from './wallet-service.mjs';
 
 const assets = new Map([
   ['/agent', [new URL('../../web/agent.html', import.meta.url), 'text/html; charset=utf-8']],
@@ -60,10 +60,10 @@ export function agentHandler({ agent, pairing, now = () => Date.now() }) {
       return json(response, 200, await agent[action](body));
     } catch (error) {
       const wallet = /^\/agent\/api\/wallet[A-Z]/.test(request.url ?? '');
+      const code = safeErrors.has(error.message) ? error.message : wallet ? 'WALLET_REQUEST_REFUSED' : 'RUNNER_REFUSED';
+      const detail = wallet ? classifyWalletFailure(error, 'WALLET_REQUEST_REFUSED') : null;
       return json(response, 409, { category: wallet ? 'WALLET_ERROR' : 'AGENT_ERROR',
-        code: safeErrors.has(error.message) ? error.message : wallet ? 'WALLET_REQUEST_REFUSED' : 'RUNNER_REFUSED',
-        ...(wallet && error.message === 'WALLET_ESCROW_TOO_LOW' && typeof error.minimumEscrowRaw === 'string'
-          && /^[1-9][0-9]{0,39}$/.test(error.minimumEscrowRaw) ? { minimumEscrowRaw: error.minimumEscrowRaw } : {}) });
+        code, ...(detail?.code === code ? detail : {}) });
     }
   };
 }

@@ -578,3 +578,60 @@ test('wallet minimum above one FLOP is reported without an invented daily restri
   assert.equal(h.elements.get('max-cost').value, '0.01');
   assert.equal(h.calls.filter(item => /walletRun|walletSign/.test(item.path)).length, 0); h.app.dispose();
 });
+
+test('fee allowance refusal displays the exact safe estimate without changing the chosen allowance', async () => {
+  const address = '5'.repeat(48);
+  const h = await harness({ injectedWeb3: {
+    talisman: { enable: async () => ({ accounts: { get: async () => [{ address }] }, signer: { signPayload: async () => assert.fail('No signing') } }) },
+  }, walletRequest: async (action, body) => {
+    if (action === 'walletConnect') return { connected: true, account: { address: body.address, source: body.source } };
+    if (action === 'walletPrepare') return new Response(JSON.stringify({ code: 'WALLET_FEE_ALLOWANCE_EXCEEDED',
+      feeEstimateRaw: '12345678912345678', privateDiagnostic: 'PRIVATE_TOKEN local-secret-path' }), { status: 409 });
+    assert.fail('No other wallet action');
+  } });
+  await h.click('funding-wallet'); await h.click('wallet-connect');
+  h.elements.get('wallet-model').value = model; h.elements.get('wallet-miner').value = '6'.repeat(48);
+  h.elements.get('wallet-endpoint').value = 'https://miner.example'; h.elements.get('wallet-fee').value = '0.001';
+  await h.submit('task-form');
+  for (const id of ['agent-message', 'task-feedback', 'run-explanation']) {
+    assert.equal(h.elements.get(id).hidden, false);
+    assert.match(h.elements.get(id).textContent, /current estimated chain fee is 0\.012345678912345678 FLOP.*explicitly choose a fee allowance.*not changed.*not an on-chain fee cap/);
+    assert.doesNotMatch(h.elements.get(id).textContent, /PRIVATE_TOKEN|local-secret-path/);
+  }
+  assert.equal(h.elements.get('wallet-fee').value, '0.001'); assert.equal(h.elements.get('max-cost').value, '0.01');
+  assert.equal(h.elements.get('approval-actions').hidden, true);
+  assert.equal(h.calls.filter(item => /walletRun|walletSign/.test(item.path)).length, 0); h.app.dispose();
+});
+
+test('fee estimates are ignored when malformed or attached to a different error code', async () => {
+  const address = '5'.repeat(48);
+  for (const [code, feeEstimateRaw] of [
+    ['WALLET_FEE_ALLOWANCE_EXCEEDED', 'SECRET_TOKEN'],
+    ['WALLET_FEE_ALLOWANCE_EXCEEDED', '12345678912345678912345678912345678912345'],
+    ['WALLET_FEE_ALLOWANCE_EXCEEDED', 12345678912345678],
+    ['WALLET_FEE_ALLOWANCE_EXCEEDED', '0'],
+    ['WALLET_FEE_ALLOWANCE_EXCEEDED', '-1'],
+    ['WALLET_FEE_ALLOWANCE_EXCEEDED', '01'],
+    ['WALLET_FEE_ALLOWANCE_EXCEEDED', '1e18'],
+    ['WALLET_MINER_NOT_READY', '12345678912345678'],
+  ]) {
+    const h = await harness({ injectedWeb3: {
+      talisman: { enable: async () => ({ accounts: { get: async () => [{ address }] }, signer: { signPayload: async () => assert.fail('No signing') } }) },
+    }, walletRequest: async (action, body) => {
+      if (action === 'walletConnect') return { connected: true, account: { address: body.address, source: body.source } };
+      if (action === 'walletPrepare') return new Response(JSON.stringify({ code, feeEstimateRaw, message: 'PRIVATE_TOKEN' }), { status: 409 });
+      assert.fail('No other wallet action');
+    } });
+    await h.click('funding-wallet'); await h.click('wallet-connect');
+    h.elements.get('wallet-model').value = model; h.elements.get('wallet-miner').value = '6'.repeat(48);
+    h.elements.get('wallet-endpoint').value = 'https://miner.example'; h.elements.get('wallet-fee').value = '0.001';
+    await h.submit('task-form');
+    for (const id of ['agent-message', 'task-feedback', 'run-explanation']) {
+      const text = h.elements.get(id).textContent;
+      assert.doesNotMatch(text, /current estimated chain fee is|0\.012345678912345678|SECRET_TOKEN|PRIVATE_TOKEN/);
+      assert.match(text, code === 'WALLET_FEE_ALLOWANCE_EXCEEDED' ? /estimated chain fee exceeds your allowance/ : /miner endpoint is unreachable/);
+    }
+    assert.equal(h.elements.get('wallet-fee').value, '0.001');
+    assert.equal(h.calls.filter(item => /walletRun|walletSign/.test(item.path)).length, 0); h.app.dispose();
+  }
+});

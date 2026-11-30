@@ -98,6 +98,19 @@ test('classification terminates on cycles and ignores getters, unknown strings a
   assert.deepEqual(classifyWalletFailure(aggregate), { code: 'WALLET_EXECUTION_REFUSED' });
 });
 
+test('fee estimates escape wrapped failures only as bounded positive integers on the exact code', () => {
+  const code = 'WALLET_FEE_ALLOWANCE_EXCEEDED';
+  const fee = Object.assign(new Error(code), { feeEstimateRaw: '12345678912345678', minimumEscrowRaw: '999', privateState: 'PRIVATE_SEED' });
+  assert.deepEqual(classifyWalletFailure(new Error('PRIVATE_OUTER', { cause: fee })), { code, feeEstimateRaw: '12345678912345678' });
+  for (const value of [0, 101, '', '0', '-1', '01', '1e18', '9'.repeat(41), 'PRIVATE_SEED']) {
+    assert.deepEqual(classifyWalletFailure(Object.assign(new Error(code), { feeEstimateRaw: value })), { code });
+  }
+  assert.deepEqual(classifyWalletFailure(Object.assign(new Error('WALLET_ESCROW_TOO_LOW'), { feeEstimateRaw: '101' })), { code: 'WALLET_ESCROW_TOO_LOW' });
+  let touched = 0; const getter = new Error(code);
+  Object.defineProperty(getter, 'feeEstimateRaw', { get() { touched++; throw new Error('PRIVATE_GETTER'); } });
+  assert.deepEqual(classifyWalletFailure(getter), { code }); assert.equal(touched, 0);
+});
+
 test('wrapped pre-sign refusal retains a public code and zero-side-effect journal without resetting its attempt', async () => {
   const cause = new Error('WALLET_ACCOUNT_NONCE_CHANGED');
   const wrapped = new Error('open submission outcome unknown PRIVATE_PATH PRIVATE_SEED', { cause }); wrapped.name = 'DirectSessionError';
@@ -138,6 +151,22 @@ test('insufficient escrow exposes only the bounded public minimum and never rais
     });
     assert.equal(h.calls.signature + h.calls.chain + h.calls.post, 0);
     assert.equal((await h.service.store.list())[0].maxCostFlop, '0.1');
+  } finally { await h.cleanup(); }
+});
+
+test('a wrapped preparation fee error reports only its public estimate and preserves the chosen allowance', async () => {
+  const h = await harness();
+  try {
+    h.adapter.prepare = async () => { throw new Error('PRIVATE_OUTER', { cause: Object.assign(new Error('WALLET_FEE_ALLOWANCE_EXCEEDED'),
+      { feeEstimateRaw: '12345678912345678', fixtureSecret: 'must-not-leak' }) }); };
+    await assert.rejects(h.wallet.prepare(draft()), error => {
+      assert.equal(error.message, 'WALLET_FEE_ALLOWANCE_EXCEEDED'); assert.equal(error.feeEstimateRaw, '12345678912345678');
+      assert.equal(error.fixtureSecret, undefined); return true;
+    });
+    const [stored] = await h.service.store.list();
+    assert.equal(stored.feeAllowanceFlop, '0.01'); assert.equal(stored.errorCode, 'WALLET_FEE_ALLOWANCE_EXCEEDED');
+    assert.deepEqual(stored.journal, []); assert.equal(h.calls.signature + h.calls.chain + h.calls.post, 0);
+    assert.doesNotMatch(JSON.stringify(await h.service.status()), /PRIVATE_|must-not-leak/);
   } finally { await h.cleanup(); }
 });
 
