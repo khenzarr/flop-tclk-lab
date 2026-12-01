@@ -171,6 +171,26 @@ test('backend error codes become actionable English copy without exposing diagno
   assert.doesNotMatch(h.elements.get('agent-message').textContent, /CHECK_PENDING_PAYMENT/);
 });
 
+test('wallet settlement shows the exact fee breakdown only for finalized matching-channel evidence', async () => {
+  const channelId = `0x${'a1'.repeat(32)}`;
+  const completed = { ...baseRun, funding: 'wallet', status: 'COMPLETE', receiptStatus: 'settled',
+    settlementVerification: 'FINALIZED_EXACT', output: 'A verified answer.', walletPlan: { channelId },
+    observation: { kind: 'SETTLED', settlementVerification: 'FINALIZED_EXACT', channelId, finalizedBlock: '123',
+      txHash: `0x${'a2'.repeat(32)}`, minerPaidRaw: '3400000000000000000', validatorFeeRaw: '560000000000000000',
+      auditFeeRaw: '40000000000000000', burnedRaw: '0' } };
+  for (const altered of [null, { channelId: `0x${'b1'.repeat(32)}` }, { settlementVerification: 'NOT_VERIFIED' }]) {
+    const run = { ...completed, observation: { ...completed.observation, ...altered } };
+    const h = await harness({ initialRuns: [run] });
+    try {
+      await h.elements.get('history-list').children[0].listeners.click();
+      const facts = h.elements.get('record-facts').children.flatMap(row => row.children.map(node => node.textContent)).join(' ');
+      if (altered) assert.doesNotMatch(facts, /Settlement transaction|Miner payment|Validator fee|Audit earmark/);
+      else assert.match(facts, /Finalized block 123.*Settlement transaction.*Miner payment 3.4 FLOP Validator fee 0.56 FLOP Audit earmark 0.04 FLOP Protocol burn 0 FLOP/);
+      assert.equal(h.calls.length, 1);
+    } finally { h.app.dispose(); }
+  }
+});
+
 test('fallback pairing is available only without a session and reads its file locally', async () => {
   const h = await harness({ paired: false });
   assert.equal(h.elements.get('pairing-fallback').hidden, false);

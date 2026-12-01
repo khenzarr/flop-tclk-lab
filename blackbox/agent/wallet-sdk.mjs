@@ -489,8 +489,23 @@ export async function inspectFinalized({ api, sdk, intent, claim, maxBlocks = 40
         || Number(published.providerId.toString()) !== Number(claim.transcriptRef.providerId)
         || published.retention.toString() !== claim.transcriptRef.retention)) throw fail('WALLET_SETTLEMENT_MISMATCH');
       const paid = BigInt(event.data[1].toString()); const burned = BigInt(event.data[2].toString());
-      if (paid < 0n || burned < 0n || paid + burned !== BigInt(intent.escrow)) throw fail('WALLET_SETTLEMENT_MISMATCH');
-      return { ...result, classification: 'SETTLED', terminalEvent: 'Settled', minerPaidRaw: paid.toString(), burnedRaw: burned.toString(), aggregateGn: BigInt(claim.aggregateGn).toString(), cooperative: true };
+      let validatorFee = 0n; let auditFee = 0n;
+      // Current Testnet earmarks validator/audit fees separately from Settled's
+      // minerPaid and burned amounts. Count only this channel in this extrinsic;
+      // never infer a missing fee from a percentage or an unrelated event.
+      for (const item of page.events) {
+        const fee = item.event;
+        if (fee.section !== 'computeChannel' || !['ValidatorFeeAccrued', 'AuditFeeEarmarked'].includes(fee.method)
+          || !item.phase.isApplyExtrinsic || item.phase.asApplyExtrinsic.toNumber() !== phase.asApplyExtrinsic.toNumber()
+          || !sameBytes(fee.data[0], intent.channelId)) continue;
+        const amount = BigInt(fee.data[fee.method === 'ValidatorFeeAccrued' ? 3 : 1].toString());
+        if (amount < 0n) throw fail('WALLET_SETTLEMENT_MISMATCH');
+        if (fee.method === 'ValidatorFeeAccrued') validatorFee += amount;
+        else auditFee += amount;
+      }
+      if (paid < 0n || burned < 0n || paid + burned + validatorFee + auditFee !== BigInt(intent.escrow)) throw fail('WALLET_SETTLEMENT_MISMATCH');
+      return { ...result, classification: 'SETTLED', terminalEvent: 'Settled', minerPaidRaw: paid.toString(), burnedRaw: burned.toString(),
+        validatorFeeRaw: validatorFee.toString(), auditFeeRaw: auditFee.toString(), aggregateGn: BigInt(claim.aggregateGn).toString(), cooperative: true };
     }
   }
   return { ...pending, reason: 'EXACT_TERMINAL_EVENT_NOT_OBSERVED' };

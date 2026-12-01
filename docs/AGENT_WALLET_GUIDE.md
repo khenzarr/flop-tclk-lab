@@ -2,7 +2,7 @@
 
 **Connect → Choose a miner → Review → Approve in your wallet → Keep the record.**
 
-This is the wallet feature preview on `codex/agent-wallet-testnet`. Automated tests use isolated fixtures, and a public Testnet account/balance read has passed. A real wallet-funded inference and settlement acceptance run has **not** been completed yet. The illustrated [gateway guide](AGENT_RUNNER_GUIDE.md) remains a separate payment path.
+This is the wallet feature preview on `codex/agent-wallet-testnet`. One real manual wallet-funded inference and exact finalized cooperative settlement were verified on Testnet on 2026-12-01. Automated tests also use isolated fixtures. Reward attribution remains unverified. The illustrated [gateway guide](AGENT_RUNNER_GUIDE.md) remains a separate payment path.
 
 ## Before you start
 
@@ -46,7 +46,7 @@ Open **http://127.0.0.1:8787/agent** in the browser with your wallet extension. 
 3. Enter the exact **Verified model name or hash** supplied by the operator.
 4. Open **Spending limit** and choose the escrow amount. Set a separate **Chain fee allowance**.
 
-**Understand the amount:** cooperative settlement pays the **full escrow**, including the protocol burn. It is not a metered maximum with unused capacity automatically refunded. Chain fees are additional. The fee allowance is checked against estimates before signing and again before submission; it is **not an on-chain maximum fee guarantee**.
+**Understand the amount:** cooperative settlement distributes the **full escrow** across the miner payment, protocol burn, validator fees and audit earmarks shown by finalized events. It is not a metered maximum with unused capacity automatically refunded. Chain fees are additional. The fee allowance is checked against estimates before signing and again before submission; it is **not an on-chain maximum fee guarantee**.
 
 The miner's force-open minimum can exceed the default amount. BLACKBOX will refuse an insufficient escrow; it will not raise your amount automatically. There is **no local daily spending cap**. Every session still needs your chosen escrow, fee allowance, explicit approval and wallet signature. The miner's minimum and your available balance still apply.
 

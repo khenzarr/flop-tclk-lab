@@ -360,3 +360,27 @@ test('reconciliation requires the exact finalized cooperative claim and miner-si
   const mismatch = harness({ chainCall: { ...tx, signer: val(pair.address) }, events });
   await assert.rejects(() => inspectFinalized({ api: mismatch.api, sdk: mismatch.sdk, intent, claim }), /WALLET_SETTLEMENT_MISMATCH/);
 });
+
+test('finalized escrow accounting includes only exact same-channel same-extrinsic validator and audit fees', async () => {
+  const claim = { channelId: zero, finalRoot: zero, aggregateGn: '10', claimedMeasuredRoot: zero,
+    agentReceiptSig: `0x${'44'.repeat(64)}`, transcriptRef: null };
+  const tx = { isSigned: true, signer: val(other.address), hash: hash(), method: { section: 'computeChannel', method: 'settle',
+    args: [zero, zero, val(10), zero, claim.agentReceiptSig, none] } };
+  const entry = (method, data, index = 0) => ({ phase: { isApplyExtrinsic: true, asApplyExtrinsic: { toNumber: () => index } },
+    event: { section: 'computeChannel', method, data } });
+  const settled = entry('Settled', [zero, val(1700), val(0), val(10), { isTrue: true }]);
+  const validator = (amount = 280, channel = zero, index = 0) => entry('ValidatorFeeAccrued', [channel, val(pair.address), val(other.address), val(amount)], index);
+  const audit = (amount = 20, channel = zero, index = 0) => entry('AuditFeeEarmarked', [channel, val(amount)], index);
+  const valid = harness({ chainCall: tx, events: [validator(), audit(), settled] });
+  const observed = await valid.adapter.reconcile({ intent, claim });
+  assert.equal(observed.settlementVerification, 'FINALIZED_EXACT');
+  assert.equal(observed.minerPaidRaw, '1700'); assert.equal(observed.burnedRaw, '0');
+  assert.equal(observed.validatorFeeRaw, '280'); assert.equal(observed.auditFeeRaw, '20');
+  assert.equal(valid.counts.signature + valid.counts.broadcast + valid.counts.posts, 0);
+  for (const fees of [[validator()], [validator(281), audit()], [validator(-280), audit(580)],
+    [validator(280, `0x${'22'.repeat(32)}`), audit()], [validator(280, zero, 1), audit()], [validator(), audit(20, zero, 1)]]) {
+    const invalid = harness({ chainCall: tx, events: [...fees, settled] });
+    await assert.rejects(invalid.adapter.reconcile({ intent, claim }), /WALLET_SETTLEMENT_MISMATCH/);
+    assert.equal(invalid.counts.signature + invalid.counts.broadcast + invalid.counts.posts, 0);
+  }
+});

@@ -29,7 +29,7 @@ Connecting and preparing are read-only. A preview binds the selected account, mi
 
 Preparation checks finalized calibrated capacity and model data plus the endpoint's authentication challenge. These checks do not establish miner acceptance or completed paid inference. Wallet mode uses force-open: the miner must acknowledge the channel before `/session/open` or a turn is requested. `PendingAck` means that acknowledgement has not happened; `Open` establishes acknowledgement, not inference completion or payment. Capacity can change after a successful preview, and worker admission or signing may still be unavailable. The [official offer flow](https://docs.flop.network/docs/send-to-specific-miner) requires a matching miner-signed offer instead; fresh offers add admission evidence but do not guarantee a completed session. This preview does not automatically change opening paths.
 
-Cooperative settlement pays the full approved escrow, including protocol burn. Chain fees are extra. The fee allowance is a local check of estimates before signing and submission, **not an on-chain cap on the actual fee**. Account reserve is also protected during preparation.
+Cooperative settlement distributes the full approved escrow across the miner payment, protocol burn, validator fees and audit earmarks. Chain fees are extra. The fee allowance is a local check of estimates before signing and submission, **not an on-chain cap on the actual fee**. Account reserve is also protected during preparation.
 
 ## Spending and recovery
 
@@ -48,6 +48,7 @@ Cooperative settlement pays the full approved escrow, including protocol burn. C
 - **Stop waiting** aborts local waiting, including pending wallet HTTP requests; it does not undo accepted work or guarantee a refund.
 - An unsigned wallet preview does not survive a Runner restart as executable approval. Cancel it, then explicitly prepare a new one. A signed or submitted uncertain session must instead retain its original record.
 - Wallet reconciliation accepts only an exact finalized settlement or refund match. A closed channel alone is insufficient; missing or out-of-window evidence stays unknown while new independent runs remain available.
+- Settlement accounting matches the full escrow against miner payment, protocol burn, validator fees and audit earmarks observed in the same finalized extrinsic for the same channel. Fees are read from `ValidatorFeeAccrued` and `AuditFeeEarmarked` events, never inferred from a fixed percentage. The run record shows the finalized block, transaction hash and payment breakdown.
 - Cooperative close is delivered once. Finalized chain observation runs independently of the close HTTP response, so an exact settlement can complete even when that response stalls. A chain-read failure retains its original safe cause without starting SDK transaction recovery.
 - A transient stale-head check refreshes finalized state up to twice using reads only. Every replacement must pass the pinned SDK's unchanged wall-clock freshness bound; a persistent stale or future timestamp still refuses signing or broadcasting. The RPC connection window is 30 seconds, separate from miner HTTP waiting.
 - Preparation has no cumulative one-minute deadline. Individual RPC reads remain bounded; a sequence of healthy reads or freshness refreshes may take longer without starting signing or payment.
