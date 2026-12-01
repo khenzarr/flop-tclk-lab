@@ -40,7 +40,8 @@ function fixturePair(seed) {
 }
 
 function protocolHarness({ corruptReceipt = false, postFailure, malformedOpen = false, pendingAck = false, wireTurnDelayMs,
-  visibilityFailures = 0, openFailureBody, openAttemptsChanged, wireDelayPhase, wireDelayMs } = {}) {
+  visibilityFailures = 0, openFailureBody, openAttemptsChanged, wireDelayPhase, wireDelayMs,
+  holdCloseResponse = false, closeReadFailure = false } = {}) {
   const funding = fixturePair(71); const miner = fixturePair(72);
   const enclave = cc.SessionKey.fromSeed(new Uint8Array(32).fill(73));
   const identity = { requestedSlug: 'fixture/model', registryModel: 'Fixture', registryVersion: '1',
@@ -66,13 +67,16 @@ function protocolHarness({ corruptReceipt = false, postFailure, malformedOpen = 
         events: async () => settledClaim ? [{ phase: { isApplyExtrinsic: true, asApplyExtrinsic: { toNumber: () => 0 } },
           event: { section: 'computeChannel', method: 'Settled', data: [raw(privateIntent.channelId), codec(1990), codec(10), codec(settledClaim.aggregateGn), { isTrue: true }] } }] : [] },
       timestamp: { now: async () => codec(Date.now()) },
-      computeChannel: { channels: async () => some({ state: { type: settledClaim ? 'Closed' : 'Open' } }) },
+      computeChannel: { channels: async () => {
+        if (closeReadFailure && counts.posts.includes('/session/close')) throw Object.assign(new Error('WALLET_READ_TIMEOUT'), { code: 'WALLET_READ_TIMEOUT' });
+        return some({ state: { type: settledClaim ? 'Closed' : 'Open' } });
+      } },
     },
   };
   const api = {
     genesisHash: hash(TESTNET_GENESIS), consts: { system: { blockHashCount: codec(100) }, babe: { expectedBlockTime: codec(1000) } },
     at: async () => at,
-    rpc: { chain: { getFinalizedHead: async () => hash(blockHash), getHeader: async () => ({ number: codec(100) }),
+    rpc: { chain: { getFinalizedHead: async () => hash(blockHash), getHeader: async () => ({ number: codec(settledClaim ? 101 : 100) }),
       getBlockHash: async () => hash(blockHash), getBlock: async () => ({ block: { extrinsics: [{
         isSigned: true, signer: codec(miner.address), hash: hash(settleHash),
         method: { section: 'computeChannel', method: 'settle', args: [settledClaim.channelId, settledClaim.finalRoot,
@@ -195,6 +199,9 @@ function protocolHarness({ corruptReceipt = false, postFailure, malformedOpen = 
       assert.equal(counts.saved.at(-1).claim.payable, 2000n, 'the exact cooperative claim is saved before close');
       settledClaim = { ...body, channelId: raw(body.channelId), finalRoot: raw(body.finalRoot), aggregateGn: BigInt(body.aggregateGn),
         claimedMeasuredRoot: raw(body.claimedMeasuredRoot), agentReceiptSig: raw(body.agentReceiptSig) };
+      if (holdCloseResponse) await new Promise((_, reject) => {
+        request.signal.addEventListener('abort', () => reject(Object.assign(new Error('MINER_REQUEST_ABORTED'), { code: 'MINER_REQUEST_ABORTED' })), { once: true });
+      });
       return json({ settled: { channelId: body.channelId, minerPaid: '1990', burned: '10',
         aggregateGn: body.aggregateGn, cooperative: true, txHash: settleHash } });
     }
@@ -338,6 +345,27 @@ test('miner information, inference and close waits survive the removed local HTT
       assert.deepEqual(h.counts.posts, ['/session/open', '/session/turn', '/session/ack', '/session/checkpoint', '/session/close']);
     });
   }
+});
+
+test('exact finalized settlement completes while the original close HTTP response remains pending', { timeout: 15000 }, async t => {
+  const h = protocolHarness({ holdCloseResponse: true });
+  const prepared = await h.adapter.prepare(h.draft, h.hooks); t.after(() => prepared.dispose());
+  const result = await prepared.execute();
+  assert.equal(result.reply, reply); assert.equal(result.settlementVerification, 'FINALIZED_EXACT');
+  assert.equal(result.observation.txHash, settleHash);
+  assert.equal(h.counts.posts.filter(path => path === '/session/close').length, 1);
+  assert.equal(h.counts.signatures, 1); assert.equal(h.counts.broadcasts, 1);
+});
+
+test('a finality read failure retains its primary cause without SDK recovery or a second close', { timeout: 15000 }, async t => {
+  const h = protocolHarness({ closeReadFailure: true });
+  const prepared = await h.adapter.prepare(h.draft, h.hooks); t.after(() => prepared.dispose());
+  await assert.rejects(prepared.execute(), error => {
+    assert.deepEqual(classifyWalletFailure(error), { code: 'WALLET_READ_TIMEOUT' }); return true;
+  });
+  assert.equal(h.counts.saved[0].reply, reply);
+  assert.equal(h.counts.posts.filter(path => path === '/session/close').length, 1);
+  assert.equal(h.counts.signatures, 1); assert.equal(h.counts.broadcasts, 1);
 });
 
 test('pinned real SDK composes wallet funding, authenticated turn verification and exact finalized cooperative settlement', { timeout: 15000 }, async t => {

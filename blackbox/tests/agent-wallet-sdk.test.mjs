@@ -304,9 +304,11 @@ test('PendingAck and Open reconciliation reports finalized state without an expe
   for (const state of ['PendingAck', 'Open']) {
     const h = harness({ state });
     h.api.rpc.chain.getBlockHash = async () => assert.fail('An unclosed finalized channel needs no historical scan');
+    h.advanceChain({ block: 5000n });
     const result = await h.adapter.reconcile({ intent });
     assert.equal(result.kind, 'UNKNOWN'); assert.equal(result.channelState, state); assert.equal(result.channelId, intent.channelId);
-    assert.equal(result.finalizedBlock, '100'); assert.equal(result.settlementVerification, 'NOT_VERIFIED');
+    assert.equal(result.finalizedBlock, '5000'); assert.equal(result.settlementVerification, 'NOT_VERIFIED');
+    assert.equal(result.reason, 'EXACT_TERMINAL_EVENT_NOT_OBSERVED');
     assert.equal(h.counts.signature + h.counts.broadcast + h.counts.posts, 0);
   }
 });

@@ -370,13 +370,22 @@ export class WalletSdkAdapter {
         // Cooperative settlement signs full escrow; the earlier force-recovery claim differs.
         await hooks.saveVerified(verifiedReceipt, settlement); claim = settlement;
         let reported; let deliveryError;
-        try { reported = await sdk.notifyMinerClose(draft.endpoint, settlement, {}, abort.signal, signedHeaders(settlement.channelId, key), safeFetch); }
-        catch (error) { deliveryError = error; }
+        // The miner may finish on-chain while its HTTP response is still pending.
+        // Start delivery once, and observe finality independently without retrying it.
+        void sdk.notifyMinerClose(draft.endpoint, settlement, {}, abort.signal, signedHeaders(settlement.channelId, key), safeFetch)
+          .then(value => { reported = value; }, error => { deliveryError = error; });
         // A failed delivery is never retried. Finality can still reveal its original outcome.
         let nextBlock = BigInt(fromBlock);
         for (;;) {
           assertActive();
-          const result = await inspectFinalized({ api, sdk, intent: { ...intent, scanFrom: String(nextBlock) }, claim: settlement, maxBlocks: 4096 });
+          let result;
+          try { result = await inspectFinalized({ api, sdk, intent: { ...intent, scanFrom: String(nextBlock) }, claim: settlement, maxBlocks: 4096 }); }
+          catch (error) {
+            // Prevent SDK transaction recovery from masking the original read or
+            // delivery failure. Only a separate human action may recover payment.
+            throw Object.assign(fail('WALLET_SETTLEMENT_UNKNOWN'), { code: 'RECONCILIATION_UNKNOWN',
+              cause: deliveryError ? new AggregateError([error, deliveryError]) : error });
+          }
           if (result.classification === 'SETTLED') {
             if (reported?.txHash && result.txHash !== reported.txHash) throw Object.assign(fail('WALLET_SETTLEMENT_MISMATCH'), { code: 'RECONCILIATION_UNKNOWN' });
             observation = result;
@@ -433,10 +442,11 @@ export async function inspectFinalized({ api, sdk, intent, claim, maxBlocks = 40
   const rawChannel = await bounded(view.at.query.computeChannel.channels(bytes(intent.channelId)));
   const state = rawChannel.isSome ? rawChannel.unwrap().state.type : 'MISSING';
   const pending = { classification: 'UNKNOWN', channelId: intent.channelId, channelState: state, finalizedBlock: view.block.toString() };
-  if (start < first || start > view.block || view.block - start > BigInt(maxBlocks)) return { ...pending, reason: 'HISTORY_WINDOW_UNAVAILABLE' };
+  if (start < first || start > view.block) return { ...pending, reason: 'HISTORY_WINDOW_UNAVAILABLE' };
   // An unclosed finalized channel cannot already have a finalized settlement or
   // refund. Report its state directly instead of scanning thousands of old blocks.
   if (state === 'PendingAck' || state === 'Open') return { ...pending, reason: 'EXACT_TERMINAL_EVENT_NOT_OBSERVED' };
+  if (view.block - start > BigInt(maxBlocks)) return { ...pending, reason: 'HISTORY_WINDOW_UNAVAILABLE' };
   for (; start <= view.block; start += 8n) {
     const heights = []; for (let i = 0n; i < 8n && start + i <= view.block; i++) heights.push(start + i);
     const pages = await bounded(Promise.all(heights.map(async height => {
