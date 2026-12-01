@@ -177,13 +177,32 @@ test('official stale or future finalized timestamp refuses before an approval pr
 test('freshness refusal keeps its safe code before signing and after a wallet prompt without broadcasting', async () => {
   for (const failOnCheck of [2, 3]) {
     const h = harness(); let checks = 0;
-    h.sdk.assertFinalizedHeadFresh = async () => { if (++checks === failOnCheck) throw new Error('fixture private RPC diagnostic'); };
+    h.sdk.assertFinalizedHeadFresh = async () => { if (++checks >= failOnCheck) throw new Error('fixture private RPC diagnostic'); };
     const prepared = await h.adapter.prepare(draft, h.hooks);
     await assert.rejects(prepared.execute(), error => error.code === 'WALLET_FINALITY_STALE');
     assert.equal(h.counts.broadcast + h.counts.posts, 0);
     assert.equal(h.counts.signature, failOnCheck === 3 ? 1 : 0);
     assert.deepEqual(h.counts.hooks, failOnCheck === 3 ? ['wallet-sign'] : []);
   }
+});
+
+test('transient stale observations refresh the finalized head without repeating a signature or submission', async () => {
+  for (const staleCheck of [1, 2, 3]) {
+    const h = harness(); let checks = 0;
+    h.sdk.assertFinalizedHeadFresh = async () => {
+      if (++checks === staleCheck) { h.advanceChain({ block: 101n }); throw new Error('fixture transient stale head'); }
+    };
+    const prepared = await h.adapter.prepare(draft, h.hooks);
+    await assert.rejects(prepared.execute(), /FIXTURE_DONE_AFTER_ONE_CHAIN_CALL/);
+    assert.equal(checks, 4); assert.equal(h.counts.signature, 1); assert.equal(h.counts.broadcast, 1);
+    assert.deepEqual(h.counts.hooks, ['wallet-sign', 'chain-submit']);
+  }
+});
+
+test('RPC connection failures retain a fixed public network cause without private diagnostics', async () => {
+  const h = harness(); h.adapter.connect = async () => { throw new Error('PRIVATE_RPC_TOKEN connection failed'); };
+  await assert.rejects(h.adapter.prepare(draft, h.hooks), error => error.code === 'WALLET_NETWORK_UNAVAILABLE');
+  assert.equal(h.counts.signature + h.counts.broadcast + h.counts.posts, 0);
 });
 
 test('explicit execution verifies the exact external signature then submits exactly one signed call', async () => {

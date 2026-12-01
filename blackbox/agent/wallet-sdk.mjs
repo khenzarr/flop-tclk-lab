@@ -102,6 +102,16 @@ async function assertFreshHead(api, sdk, head, now) {
   }
 }
 
+async function freshFinalized(api, sdk, now) {
+  // Retry observations only: a busy RPC can age a snapshot while it is read.
+  // Every replacement head must still pass the SDK's unchanged freshness bound.
+  for (let attempt = 0; ; attempt++) {
+    const view = await finalized(api, sdk);
+    try { await assertFreshHead(api, sdk, view.head, now()); return view; }
+    catch (error) { if (error.code !== 'WALLET_FINALITY_STALE' || attempt >= 2) throw error; }
+  }
+}
+
 function normalizeAddress(sdk, address) {
   const decoded = sdk.decodeAddress(address);
   if (decoded.length !== 32) throw fail('WALLET_ACCOUNT_INVALID');
@@ -121,8 +131,10 @@ export class WalletSdkAdapter {
   }
   async connection() {
     const sdk = this.sdk ?? await loadSdk();
-    const api = await (this.connect ? this.connect(WALLET_RPC) : sdk.connectFlopApi(WALLET_RPC, undefined,
-      { expectedGenesisHash: TESTNET_GENESIS, timeoutMs: 10000 }));
+    let api;
+    try { api = await (this.connect ? this.connect(WALLET_RPC) : sdk.connectFlopApi(WALLET_RPC, undefined,
+      { expectedGenesisHash: TESTNET_GENESIS, timeoutMs: 30000 })); }
+    catch (cause) { throw Object.assign(fail('WALLET_NETWORK_UNAVAILABLE'), { cause }); }
     try { await finalized(api, sdk); return { sdk, api }; }
     catch (error) { await api.disconnect(); throw error; }
   }
@@ -223,9 +235,8 @@ export class WalletSdkAdapter {
         miner, endpoint: draft.endpoint, model: draft.model, prompt: draft.prompt,
         maxFlop: BigInt(draft.maxCostRaw), maxTokens: 700, maxDurationSeconds: 1200, via: 'force',
         onPrepared: async value => {
-          const view = await finalized(api, sdk); const args = forceArgs(value, sdk);
+          const view = await freshFinalized(api, sdk, this.now); const args = forceArgs(value, sdk);
           // Refuse before presenting approval when this RPC cannot anchor a safe mortal spend.
-          await assertFreshHead(api, sdk, view.head, this.now());
           const minimum = await minimumEscrow(api, sdk, view, miner, BigInt(value.maxDuration));
           if (BigInt(value.escrow) < minimum) throw Object.assign(fail('WALLET_ESCROW_TOO_LOW'), { minimumEscrowRaw: minimum.toString() });
           const tx = api.tx.computeChannel.forceOpen(...args); const accountNonce = numberString(await bounded(api.rpc.system.accountNextIndex(agentAddress)));
@@ -259,16 +270,17 @@ export class WalletSdkAdapter {
         if (pallet !== 'computeChannel' || method !== 'forceOpen' || chainSubmitted || walletSigned) throw fail('WALLET_AUTOMATIC_RECOVERY_REFUSED');
         const tx = api.tx[pallet][method](...args);
         if (!plan || tx.method.toHex() !== plan.callHex) throw fail('WALLET_CALL_CHANGED');
-        const view = await finalized(api, sdk);
-        if (view.specVersion !== plan.specVersion) throw fail('WALLET_RUNTIME_CHANGED');
-        if (BigInt(plan.escrowRaw) < await minimumEscrow(api, sdk, view, miner, BigInt(plan.maxDuration))) throw fail('WALLET_ESCROW_TOO_LOW');
+        const capacityView = await finalized(api, sdk);
+        if (capacityView.specVersion !== plan.specVersion) throw fail('WALLET_RUNTIME_CHANGED');
+        if (BigInt(plan.escrowRaw) < await minimumEscrow(api, sdk, capacityView, miner, BigInt(plan.maxDuration))) throw fail('WALLET_ESCROW_TOO_LOW');
         const nonce = numberString(await bounded(api.rpc.system.accountNextIndex(agentAddress)));
         if (nonce !== plan.accountNonce) throw fail('WALLET_ACCOUNT_NONCE_CHANGED');
-        await assertFreshHead(api, sdk, view.head, this.now());
-        const best = BigInt((await bounded(api.rpc.chain.getHeader())).number.toString());
-        if (best - view.block >= 32n || BigInt(api.consts.system.blockHashCount.toString()) < 64n) throw fail('WALLET_FINALITY_STALE');
         const fee = BigInt((await bounded(tx.paymentInfo(agentAddress, { tip: 0, nonce }))).partialFee.toString());
         if (fee > BigInt(plan.feeAllowanceRaw)) throw Object.assign(fail('WALLET_FEE_ALLOWANCE_EXCEEDED'), { feeEstimateRaw: fee.toString() });
+        const view = await freshFinalized(api, sdk, this.now);
+        if (view.specVersion !== plan.specVersion) throw fail('WALLET_RUNTIME_CHANGED');
+        const best = BigInt((await bounded(api.rpc.chain.getHeader())).number.toString());
+        if (best - view.block >= 32n || BigInt(api.consts.system.blockHashCount.toString()) < 64n) throw fail('WALLET_FINALITY_STALE');
         const external = { signPayload: async payload => {
           assertActive();
           if (walletSigned || payload.method !== plan.callHex || payload.address !== agentAddress
@@ -290,12 +302,11 @@ export class WalletSdkAdapter {
         await tx.signAsync(agentAddress, { signer: external, nonce, blockHash: view.head, era, tip: 0 });
         assertActive();
         // A human wallet prompt can outlive its mortal transaction. Never broadcast stale approval.
-        const afterSigning = await finalized(api, sdk);
+        const afterSigning = await freshFinalized(api, sdk, this.now);
         const afterBest = BigInt((await bounded(api.rpc.chain.getHeader())).number.toString());
         const eraDeath = typeof era.death === 'function' ? BigInt(era.death(Number(view.block))) : view.block + 64n;
         if (afterSigning.specVersion !== plan.specVersion || afterBest + 8n >= eraDeath
           || numberString(await bounded(api.rpc.system.accountNextIndex(agentAddress))) !== nonce) throw fail('WALLET_APPROVAL_EXPIRED');
-        await assertFreshHead(api, sdk, afterSigning.head, this.now());
         const afterFee = BigInt((await bounded(tx.paymentInfo(agentAddress, { tip: 0, nonce }))).partialFee.toString());
         if (afterFee > BigInt(plan.feeAllowanceRaw)) throw Object.assign(fail('WALLET_FEE_ALLOWANCE_EXCEEDED'), { feeEstimateRaw: afterFee.toString() });
         chainSubmitted = true;
