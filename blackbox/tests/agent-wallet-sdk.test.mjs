@@ -205,6 +205,21 @@ test('RPC connection failures retain a fixed public network cause without privat
   assert.equal(h.counts.signature + h.counts.broadcast + h.counts.posts, 0);
 });
 
+test('read-only preparation may exceed a minute without starting signing or payment', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const h = harness(); const original = h.sdk.runDirectSession;
+  let started; const entering = new Promise(resolve => { started = resolve; });
+  h.sdk.runDirectSession = async (...args) => {
+    started(); await new Promise(resolve => setTimeout(resolve, 90000)); return original(...args);
+  };
+  const pending = h.adapter.prepare(draft, h.hooks);
+  await entering; t.mock.timers.tick(90000);
+  const prepared = await pending;
+  assert.equal(prepared.plan.channelId, zero);
+  assert.equal(h.counts.signature + h.counts.broadcast + h.counts.posts, 0);
+  await prepared.dispose();
+});
+
 test('explicit execution verifies the exact external signature then submits exactly one signed call', async () => {
   const h = harness(); const prepared = await h.adapter.prepare(draft, h.hooks);
   await assert.rejects(() => prepared.execute(), /FIXTURE_DONE_AFTER_ONE_CHAIN_CALL/);

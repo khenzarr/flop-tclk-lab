@@ -418,7 +418,9 @@ export class WalletSdkAdapter {
       };
       const outcome = sdk.runDirectSession(options, rt);
       outcome.catch(error => { readyReject(error); });
-      const publicPlan = await bounded(ready, 60000);
+      // Individual RPC reads are bounded; a cumulative timer must not truncate
+      // several healthy reads or the read-only freshness refresh sequence.
+      const publicPlan = await ready;
       return { plan: publicPlan, execute: async () => {
         if (executionStarted || disposed) throw fail('WALLET_RUN_ALREADY_ATTEMPTED');
         executionStarted = true; approved = true;
