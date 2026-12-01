@@ -33,7 +33,6 @@ function json(response, status, value) {
 }
 
 export function agentHandler({ agent, pairing, now = () => Date.now() }) {
-  const rates = new Map();
   return async (request, response) => {
     try {
       const local = `${CONNECTOR_HOST}:${request.socket.localPort}`; const origin = `http://${local}`;
@@ -49,8 +48,6 @@ export function agentHandler({ agent, pairing, now = () => Date.now() }) {
       const authorization = request.headers.authorization ?? '';
       if (now() >= Date.parse(pairing.record.expiresAt) || !authorization.startsWith('Bearer ')
         || !tokenEqual(authorization.slice(7), pairing.record.token)) return json(response, 401, { error: 'PAIRING_REQUIRED' });
-      const minute = Math.floor(now() / 60000); const count = (rates.get(minute) ?? 0) + 1; rates.clear(); rates.set(minute, count);
-      if (count > 120) return json(response, 429, { code: 'RATE_LIMITED' });
       const action = url.pathname.slice('/agent/api/'.length);
       if (!url.pathname.startsWith('/agent/api/') || !actions.has(action)) return json(response, 404, { code: 'ROUTE_NOT_ALLOWED' });
       if (request.method !== 'POST') return json(response, 405, { code: 'METHOD_NOT_ALLOWED' });

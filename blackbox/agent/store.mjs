@@ -30,7 +30,6 @@ export class AgentStore {
   async list() {
     await mkdir(this.root, { recursive: true, mode: 0o700 });
     const names = (await readdir(this.root)).filter(name => /^agent-[0-9a-f-]{36}\.json$/.test(name));
-    if (names.length > 5000) throw new Error('HISTORY_LIMIT_REACHED');
     const runs = await Promise.all(names.map(name => this.read(name.slice(0, -5))));
     return runs.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   }

@@ -238,7 +238,9 @@ test('wrapped pre-sign refusal retains a public code and zero-side-effect journa
     assert.doesNotMatch(JSON.stringify(refused), /PRIVATE_|cause|stack|sessionSeed/);
     await assert.rejects(h.wallet.run({ id: run.id, approvalHash: run.approvalHash }), /RUN_ALREADY_ATTEMPTED/);
     const next = await h.wallet.prepare(draft({ maxCostFlop: '0.95' }));
-    await assert.rejects(h.wallet.run({ id: next.id, approvalHash: next.approvalHash }), /DAILY_BUDGET_REACHED/);
+    const independent = await h.wallet.run({ id: next.id, approvalHash: next.approvalHash });
+    assert.equal(independent.status, 'WALLET_RUNNING');
+    await until(() => h.wallet.progress({ id: next.id }), value => value.status === 'REJECTED');
   } finally { await h.cleanup(); }
 });
 
@@ -290,6 +292,8 @@ test('wallet exact approval journals before one signer, one chain submission and
     const run = await h.wallet.prepare(draft()); const completed = await approve(h, run);
     assert.equal(completed.status, 'COMPLETE'); assert.equal(completed.settlementVerification, 'FINALIZED_EXACT');
     assert.equal(completed.rewardStatus, 'NOT_VERIFIED');
+    h.adapter.reconcile = async () => assert.fail('Exact finalized evidence needs no new RPC request');
+    assert.equal((await h.restart().reconcile({ id: run.id })).status, 'COMPLETE');
     assert.deepEqual([h.calls.signature, h.calls.chain, h.calls.post], [1, 1, 5]);
     assert.deepEqual(completed.journal.map(item => item.kind), ['wallet-sign', 'chain-submit', ...Array(5).fill('miner-post')]);
     await assert.rejects(h.wallet.run({ id: run.id, approvalHash: run.approvalHash }), /RUN_ALREADY_ATTEMPTED/);
@@ -336,17 +340,32 @@ test('a prior refused 0.91-FLOP allowance does not block an explicit new preview
   } finally { await h.cleanup(); }
 });
 
-test('wrong approval, changed stored plan and expiry all refuse before any wallet signature', async () => {
+test('wrong approval and changed plans refuse, while an unchanged preview may be approved after five minutes', async () => {
   const h = await harness();
   try {
     const run = await h.wallet.prepare(draft());
     await assert.rejects(h.wallet.run({ id: run.id, approvalHash: 'wrong' }), /WALLET_APPROVAL_CHANGED/);
-    h.advance(300001); const expired = await h.wallet.run({ id: run.id, approvalHash: run.approvalHash });
-    assert.equal(expired.status, 'CANCELED'); assert.equal(h.calls.signature, 0);
+    h.advance(300001); const accepted = await h.wallet.run({ id: run.id, approvalHash: run.approvalHash });
+    assert.equal(accepted.status, 'WALLET_RUNNING');
+    await until(() => h.wallet.progress({ id: run.id }), value => value.pendingSignature);
+    await h.wallet.stop({ id: run.id });
     const next = await h.wallet.prepare(draft());
     await h.wallet.update(next.id, stored => { stored.walletPlan.callHex = '0xff'; });
     await assert.rejects(h.wallet.run({ id: next.id, approvalHash: next.approvalHash }), /WALLET_APPROVAL_CHANGED/);
-    assert.equal(h.calls.signature + h.calls.chain + h.calls.post, 0);
+    assert.equal(h.calls.chain + h.calls.post, 0);
+  } finally { await h.cleanup(); }
+});
+
+test('a wallet prompt has no local expiry and can still be explicitly stopped without a submission', async () => {
+  const h = await harness();
+  try {
+    const run = await h.wallet.prepare(draft()); await h.wallet.run({ id: run.id, approvalHash: run.approvalHash });
+    await until(() => h.wallet.progress({ id: run.id }), value => value.pendingSignature);
+    h.advance(30 * 60000);
+    assert.ok((await h.wallet.progress({ id: run.id })).pendingSignature);
+    await h.wallet.stop({ id: run.id });
+    await until(() => h.wallet.progress({ id: run.id }), value => !value.pendingSignature);
+    assert.equal(h.calls.chain + h.calls.post, 0);
   } finally { await h.cleanup(); }
 });
 
@@ -454,10 +473,10 @@ test('only identical sequential session-open visibility retries extend the durab
       await assert.rejects(h.wallet.beforeWrite(run.id, 'miner-post', metadata), /RUN_ALREADY_ATTEMPTED|WALLET_REQUEST_INVALID/);
       assert.deepEqual((await h.service.store.read(run.id)).journal, two);
     }
-    for (let attempt = 3; attempt <= 31; attempt++) await h.wallet.beforeWrite(run.id, 'miner-post', retry(attempt));
+    for (let attempt = 3; attempt <= 33; attempt++) await h.wallet.beforeWrite(run.id, 'miner-post', retry(attempt));
     const maximum = (await h.service.store.read(run.id)).journal;
-    assert.equal(maximum.length, 31); assert.equal(maximum.at(-1).attempt, 31);
-    await assert.rejects(h.wallet.beforeWrite(run.id, 'miner-post', retry(32)), /RUN_ALREADY_ATTEMPTED/);
+    assert.equal(maximum.length, 33); assert.equal(maximum.at(-1).attempt, 33);
+    await assert.rejects(h.wallet.beforeWrite(run.id, 'miner-post', retry(33)), /RUN_ALREADY_ATTEMPTED/);
     assert.deepEqual((await h.service.store.read(run.id)).journal, maximum);
     assert.deepEqual([h.calls.signature, h.calls.chain, h.calls.post], [0, 0, 0]);
   } finally { await h.cleanup(); }
@@ -619,14 +638,15 @@ test('arbitrary custody fields and private endpoints are refused without prepari
   } finally { await h.cleanup(); }
 });
 
-test('an explicitly configured daily budget includes wallet escrow and fees when switching to gateway mode', async () => {
+test('legacy daily-budget configuration no longer blocks an independent gateway run after wallet spending', async () => {
   const h = await harness({ dailyLimitFlop: '1' });
   try {
     const run = await h.wallet.prepare(draft({ maxCostFlop: '0.9', feeAllowanceFlop: '0.1' })); await approve(h, run);
     h.service.configure({ apiKey: 'fixture-only-key' });
     const next = await h.service.prepare(draft({ maxCostFlop: '0.01' }));
     h.service.gateway.validateAccess = async () => {};
-    await assert.rejects(h.service.run({ id: next.id }), /DAILY_BUDGET_REACHED/);
+    await h.service.run({ id: next.id });
+    assert.equal((await h.service.status()).dailyLimitFlop, null);
   } finally { await h.cleanup(); }
 });
 

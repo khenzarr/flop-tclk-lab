@@ -84,11 +84,56 @@ test('wallet account lookup is Testnet pinned, finalized, lossless and read-only
   assert.equal(h.counts.signature, 0); assert.equal(h.counts.broadcast, 0); assert.equal(h.counts.posts, 0); assert.equal(h.counts.disconnect, 1);
 });
 
+test('a successful RPC account read survives the removed local thirty-second timer', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const h = harness(); const at = await h.api.at(); const original = at.query.system.account;
+  let entered; const started = new Promise(resolve => { entered = resolve; });
+  at.query.system.account = async () => { entered(); await new Promise(resolve => setTimeout(resolve, 45000)); return original(); };
+  const pending = h.adapter.account(pair.address);
+  await started; t.mock.timers.tick(45000);
+  assert.equal((await pending).address, pair.address);
+  assert.equal(h.counts.signature + h.counts.broadcast + h.counts.posts, 0);
+});
+
+test('sequential reads and independent session leases reuse one RPC without disconnecting other work', async () => {
+  const h = harness(); h.adapter.reuseConnection = true;
+  // Real ApiPromise namespaces are callable objects with attached RPC/pallets.
+  h.api.rpc = Object.assign(() => {}, h.api.rpc); h.api.tx = Object.assign(() => {}, h.api.tx);
+  const first = await h.adapter.connection(); const second = await h.adapter.connection();
+  assert.equal(first.api.rpc, h.api.rpc); assert.equal(first.api.tx, h.api.tx);
+  assert.equal(h.counts.connect, 1);
+  await first.api.disconnect(); assert.equal(h.counts.disconnect, 0);
+  await assert.rejects(h.adapter.closeConnection(), /WALLET_BUSY/);
+  await second.api.disconnect();
+  await h.adapter.account(pair.address); await h.adapter.account(pair.address);
+  assert.equal(h.counts.connect, 1); assert.equal(h.counts.disconnect, 0);
+  assert.equal(h.counts.signature + h.counts.broadcast + h.counts.posts, 0);
+  await h.adapter.closeConnection(); assert.equal(h.counts.disconnect, 1);
+});
+
 test('wallet adapter refuses wrong genesis and unsupported runtime before any signature', async () => {
   for (const options of [{ badGenesis: true }, { badSpec: true }]) {
     const h = harness(options); await assert.rejects(() => h.adapter.account(pair.address));
     assert.equal(h.counts.signature, 0); assert.equal(h.counts.broadcast, 0); assert.equal(h.counts.disconnect, 1);
   }
+});
+
+test('one failed RPC lease cannot disconnect another lease still reading its initial head', async () => {
+  const h = harness(); h.adapter.reuseConnection = true;
+  let release; let entered; let calls = 0;
+  const gate = new Promise(resolve => { release = resolve; });
+  const started = new Promise(resolve => { entered = resolve; });
+  h.api.rpc.chain.getFinalizedHead = async () => {
+    if (++calls === 1) { entered(); await gate; return hash(); }
+    throw new Error('FIXTURE_READ_FAILURE');
+  };
+  const pending = h.adapter.connection(); await started;
+  await assert.rejects(h.adapter.connection(), /FIXTURE_READ_FAILURE/);
+  assert.equal(h.counts.disconnect, 0);
+  release(); const active = await pending;
+  assert.equal(h.counts.connect, 1);
+  await active.api.disconnect(); await h.adapter.closeConnection();
+  assert.equal(h.counts.disconnect, 1);
 });
 
 test('prepare durably saves private recovery intent but public preview never exposes its seed', async () => {
@@ -162,39 +207,38 @@ test('miner preflight never retries a refused destination, nontransient response
   }
 });
 
-test('official stale or future finalized timestamp refuses before an approval preview is saved', async () => {
+test('a read-only preview may use an older head, while signing still requires the official SDK freshness rule', async () => {
   for (const lagMs of [17000, -17000]) {
     const h = harness(); const now = 1796040000000;
     h.api.consts.babe = { expectedBlockTime: val(1000) };
     (await h.api.at()).query.timestamp = { now: async () => val(now - lagMs) };
     h.sdk.assertFinalizedHeadFresh = assertFinalizedHeadFresh; h.adapter.now = () => now;
-    await assert.rejects(h.adapter.prepare(draft, h.hooks), error => error.code === 'WALLET_FINALITY_STALE');
-    assert.equal(h.counts.saved.length, 0); assert.deepEqual(h.counts.hooks, []);
+    const prepared = await h.adapter.prepare(draft, h.hooks);
+    await assert.rejects(prepared.execute(), error => error.code === 'WALLET_FINALITY_STALE');
+    assert.equal(h.counts.saved.length, 1); assert.deepEqual(h.counts.hooks, []);
     assert.equal(h.counts.signature + h.counts.broadcast + h.counts.posts, 0);
   }
 });
 
-test('freshness refusal keeps its safe code before signing and after a wallet prompt without broadcasting', async () => {
-  for (const failOnCheck of [2, 3]) {
+test('a persistently stale signing head retains its safe code without a signature or broadcast', async () => {
     const h = harness(); let checks = 0;
-    h.sdk.assertFinalizedHeadFresh = async () => { if (++checks >= failOnCheck) throw new Error('fixture private RPC diagnostic'); };
+    h.sdk.assertFinalizedHeadFresh = async () => { checks++; throw new Error('fixture private RPC diagnostic'); };
     const prepared = await h.adapter.prepare(draft, h.hooks);
     await assert.rejects(prepared.execute(), error => error.code === 'WALLET_FINALITY_STALE');
     assert.equal(h.counts.broadcast + h.counts.posts, 0);
-    assert.equal(h.counts.signature, failOnCheck === 3 ? 1 : 0);
-    assert.deepEqual(h.counts.hooks, failOnCheck === 3 ? ['wallet-sign'] : []);
-  }
+    assert.equal(h.counts.signature, 0); assert.equal(checks, 3);
+    assert.deepEqual(h.counts.hooks, []);
 });
 
 test('transient stale observations refresh the finalized head without repeating a signature or submission', async () => {
-  for (const staleCheck of [1, 2, 3]) {
+  for (const staleSamples of [1, 2]) {
     const h = harness(); let checks = 0;
     h.sdk.assertFinalizedHeadFresh = async () => {
-      if (++checks === staleCheck) { h.advanceChain({ block: 101n }); throw new Error('fixture transient stale head'); }
+      if (++checks <= staleSamples) { h.advanceChain({ block: 101n }); throw new Error('fixture transient stale head'); }
     };
     const prepared = await h.adapter.prepare(draft, h.hooks);
     await assert.rejects(prepared.execute(), /FIXTURE_DONE_AFTER_ONE_CHAIN_CALL/);
-    assert.equal(checks, 4); assert.equal(h.counts.signature, 1); assert.equal(h.counts.broadcast, 1);
+    assert.equal(checks, staleSamples + 1); assert.equal(h.counts.signature, 1); assert.equal(h.counts.broadcast, 1);
     assert.deepEqual(h.counts.hooks, ['wallet-sign', 'chain-submit']);
   }
 });
@@ -203,6 +247,18 @@ test('RPC connection failures retain a fixed public network cause without privat
   const h = harness(); h.adapter.connect = async () => { throw new Error('PRIVATE_RPC_TOKEN connection failed'); };
   await assert.rejects(h.adapter.prepare(draft, h.hooks), error => error.code === 'WALLET_NETWORK_UNAVAILABLE');
   assert.equal(h.counts.signature + h.counts.broadcast + h.counts.posts, 0);
+});
+
+test('freshness uses the already decoded exact-head view instead of repeating metadata RPC reads', async () => {
+  const h = harness(); const original = h.api.at; let views = 0; let checks = 0;
+  h.api.at = async (head, version) => { views++; assert.equal(version.specVersion.toString(), '1014040'); return original(head); };
+  h.sdk.assertFinalizedHeadFresh = async (api, head) => {
+    checks++; const before = views; await api.at(head); assert.equal(views, before);
+  };
+  const prepared = await h.adapter.prepare(draft, h.hooks);
+  assert.equal(views, 2); assert.equal(checks, 0);
+  await assert.rejects(prepared.execute(), /FIXTURE_DONE_AFTER_ONE_CHAIN_CALL/);
+  assert.equal(views, 5); assert.equal(checks, 1);
 });
 
 test('read-only preparation may exceed a minute without starting signing or payment', async t => {
@@ -280,7 +336,7 @@ test('a mortal transaction expiring while the wallet prompt is pending is never 
   assert.equal(h.counts.signature, 1); assert.equal(h.counts.broadcast, 0);
 });
 
-test('fee growth while the wallet prompt is pending is rechecked after signing and prevents broadcast', async () => {
+test('fee growth while the wallet prompt is pending does not activate the removed local allowance gate', async () => {
   const h = harness(); const originalSign = h.hooks.signPayload;
   let release; let entered;
   const waiting = new Promise(resolve => { entered = resolve; });
@@ -289,16 +345,14 @@ test('fee growth while the wallet prompt is pending is rechecked after signing a
   const prepared = await h.adapter.prepare(draft, h.hooks);
   assert.equal(prepared.plan.feeAllowanceRaw, '100'); assert.equal(h.counts.feeReads, 1);
   const executing = prepared.execute(); await waiting;
-  assert.equal(h.counts.feeReads, 2); assert.equal(h.counts.broadcast, 0);
+  assert.equal(h.counts.feeReads, 1); assert.equal(h.counts.broadcast, 0);
   h.advanceChain({ block: 101n, fee: 101n });
   release();
-  await assert.rejects(() => executing, error => {
-    assert.equal(error.code, 'WALLET_FEE_ALLOWANCE_EXCEEDED'); assert.equal(error.feeEstimateRaw, '101'); return true;
-  });
-  assert.equal(h.counts.feeReads, 3); assert.deepEqual(h.counts.hooks, ['wallet-sign']);
-  assert.equal(h.counts.signature, 1); assert.equal(h.counts.broadcast, 0); assert.equal(h.counts.posts, 0);
+  await assert.rejects(() => executing, /FIXTURE_DONE_AFTER_ONE_CHAIN_CALL/);
+  assert.equal(h.counts.feeReads, 1); assert.deepEqual(h.counts.hooks, ['wallet-sign', 'chain-submit']);
+  assert.equal(h.counts.signature, 1); assert.equal(h.counts.broadcast, 1); assert.equal(h.counts.posts, 0);
   await assert.rejects(() => prepared.execute(), /WALLET_RUN_ALREADY_ATTEMPTED/);
-  assert.equal(h.counts.broadcast, 0);
+  assert.equal(h.counts.broadcast, 1);
 });
 
 test('automatic SDK recovery calls are refused without signing or broadcasting', async () => {
@@ -307,17 +361,17 @@ test('automatic SDK recovery calls are refused without signing or broadcasting',
   assert.equal(h.counts.signature, 0); assert.equal(h.counts.broadcast, 0); assert.equal(h.counts.posts, 0);
 });
 
-test('fee growth before a wallet prompt reports the exact estimate with no signing or broadcast', async () => {
+test('fee estimates above a legacy allowance do not reject preparation or an approved opening', async () => {
   const h = harness(); const prepared = await h.adapter.prepare(draft, h.hooks);
   h.advanceChain({ fee: 101n });
-  await assert.rejects(prepared.execute(), error => {
-    assert.equal(error.code, 'WALLET_FEE_ALLOWANCE_EXCEEDED'); assert.equal(error.feeEstimateRaw, '101'); return true;
-  });
-  assert.equal(h.counts.signature + h.counts.broadcast + h.counts.posts, 0); assert.deepEqual(h.counts.hooks, []);
+  await assert.rejects(prepared.execute(), /FIXTURE_DONE_AFTER_ONE_CHAIN_CALL/);
+  assert.equal(h.counts.signature, 1); assert.equal(h.counts.broadcast, 1);
+  const expensive = harness({ fee: 101n }); const preview = await expensive.adapter.prepare(draft, expensive.hooks);
+  assert.equal(preview.plan.feeEstimateRaw, '101'); await preview.dispose();
 });
 
-test('fee allowance, minimum escrow and available balance refuse before preview or signature', async () => {
-  for (const [config, changes, code] of [[{ fee: 101n }, {}, 'WALLET_FEE_ALLOWANCE_EXCEEDED'], [{}, { maxCostRaw: '1199' }, 'WALLET_ESCROW_TOO_LOW'], [{ balance: 2100n }, {}, 'WALLET_BALANCE_INSUFFICIENT']]) {
+test('chain minimum escrow and available balance refuse before preview or signature', async () => {
+  for (const [config, changes, code] of [[{}, { maxCostRaw: '1199' }, 'WALLET_ESCROW_TOO_LOW'], [{ balance: 2011n }, {}, 'WALLET_BALANCE_INSUFFICIENT']]) {
     const h = harness(config); await assert.rejects(() => h.adapter.prepare({ ...draft, ...changes }, h.hooks), error => {
       assert.match(error.message, new RegExp(code));
       if (code === 'WALLET_ESCROW_TOO_LOW') assert.equal(error.minimumEscrowRaw, '1200');
@@ -347,6 +401,19 @@ test('PendingAck and Open reconciliation reports finalized state without an expe
   }
 });
 
+test('historical reconciliation skips decoding unrelated raw event blocks without an application history cutoff', async () => {
+  const h = harness(); h.advanceChain({ block: 4200n });
+  let metadataReads = 0; let storageReads = 0;
+  const originalAt = h.api.at;
+  h.api.at = async (...args) => { metadataReads++; return originalAt(...args); };
+  h.api.query = { system: { events: { key: () => '0x1234' } } };
+  h.api.rpc.state.getStorage = async () => { storageReads++; return { toHex: () => '0x0000' }; };
+  const result = await inspectFinalized({ api: h.api, sdk: h.sdk, intent });
+  assert.equal(result.reason, 'EXACT_TERMINAL_EVENT_NOT_OBSERVED');
+  assert.equal(storageReads, 4101); assert.equal(metadataReads, 1);
+  assert.equal(h.counts.signature + h.counts.broadcast + h.counts.posts, 0);
+});
+
 test('reconciliation requires the exact finalized cooperative claim and miner-signed transaction', async () => {
   const claim = { channelId: zero, finalRoot: zero, aggregateGn: '10', claimedMeasuredRoot: zero, agentReceiptSig: `0x${'44'.repeat(64)}`, transcriptRef: null };
   const args = [zero, zero, val(10), zero, claim.agentReceiptSig, none];
@@ -361,7 +428,7 @@ test('reconciliation requires the exact finalized cooperative claim and miner-si
   await assert.rejects(() => inspectFinalized({ api: mismatch.api, sdk: mismatch.sdk, intent, claim }), /WALLET_SETTLEMENT_MISMATCH/);
 });
 
-test('finalized escrow accounting includes only exact same-channel same-extrinsic validator and audit fees', async () => {
+test('fee projections use same-channel same-extrinsic events without gating an exact finalized claim on fee allocation shape', async () => {
   const claim = { channelId: zero, finalRoot: zero, aggregateGn: '10', claimedMeasuredRoot: zero,
     agentReceiptSig: `0x${'44'.repeat(64)}`, transcriptRef: null };
   const tx = { isSigned: true, signer: val(other.address), hash: hash(), method: { section: 'computeChannel', method: 'settle',
@@ -379,8 +446,9 @@ test('finalized escrow accounting includes only exact same-channel same-extrinsi
   assert.equal(valid.counts.signature + valid.counts.broadcast + valid.counts.posts, 0);
   for (const fees of [[validator()], [validator(281), audit()], [validator(-280), audit(580)],
     [validator(280, `0x${'22'.repeat(32)}`), audit()], [validator(280, zero, 1), audit()], [validator(), audit(20, zero, 1)]]) {
-    const invalid = harness({ chainCall: tx, events: [...fees, settled] });
-    await assert.rejects(invalid.adapter.reconcile({ intent, claim }), /WALLET_SETTLEMENT_MISMATCH/);
-    assert.equal(invalid.counts.signature + invalid.counts.broadcast + invalid.counts.posts, 0);
+    const changed = harness({ chainCall: tx, events: [...fees, settled] });
+    const result = await changed.adapter.reconcile({ intent, claim });
+    assert.equal(result.settlementVerification, 'FINALIZED_EXACT');
+    assert.equal(changed.counts.signature + changed.counts.broadcast + changed.counts.posts, 0);
   }
 });

@@ -324,7 +324,7 @@ test('wallet funding screen connects and reviews without gateway credentials or 
   assert.equal(h.elements.get('wallet-account').value, address);
   assert.equal(h.calls.filter(item => item.path.endsWith('/walletConnect')).length, 1);
   assert.equal(signs, 0); assert.equal(h.calls.filter(item => item.path.endsWith('/run') || item.path.endsWith('/walletRun')).length, 0);
-  assert.match(h.elements.get('run-facts').children.map(row => row.children.map(node => node.textContent).join(' ')).join(' '), /Escrow.*Fee allowance/);
+  assert.match(h.elements.get('run-facts').children.map(row => row.children.map(node => node.textContent).join(' ')).join(' '), /Escrow.*Estimated chain fee/);
   await h.click('wallet-cancel-preview'); assert.equal(h.elements.get('approval-actions').hidden, true);
   assert.equal(h.calls.filter(item => item.path.endsWith('/walletCancel')).length, 1);
   h.app.dispose();

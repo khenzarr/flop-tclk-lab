@@ -44,11 +44,11 @@ Open **http://127.0.0.1:8787/agent** in the browser with your wallet extension. 
 1. Under **Choose a serving miner**, enter the operator's **Miner SS58 account** and **Miner session endpoint**. Use the public HTTPS root address, without `/session/open`, a query or a fragment. Local/private endpoints are refused.
 2. Choose **Custom task**, **Release summary** or **Explain logs**, then add public input.
 3. Enter the exact **Verified model name or hash** supplied by the operator.
-4. Open **Spending limit** and choose the escrow amount. Set a separate **Chain fee allowance**.
+4. Open **Spending limit** and choose the escrow amount. The preview displays the estimated chain fee.
 
-**Understand the amount:** cooperative settlement distributes the **full escrow** across the miner payment, protocol burn, validator fees and audit earmarks shown by finalized events. It is not a metered maximum with unused capacity automatically refunded. Chain fees are additional. The fee allowance is checked against estimates before signing and again before submission; it is **not an on-chain maximum fee guarantee**.
+**Understand the amount:** cooperative settlement distributes the **full escrow** across the miner payment, protocol burn, validator fees and audit earmarks shown by finalized events. It is not a metered maximum with unused capacity automatically refunded. Chain fees are additional. The former local fee-allowance gate is removed; the wallet and network determine transaction fees.
 
-The miner's force-open minimum can exceed the default amount. BLACKBOX will refuse an insufficient escrow; it will not raise your amount automatically. There is **no local daily spending cap**. Every session still needs your chosen escrow, fee allowance, explicit approval and wallet signature. The miner's minimum and your available balance still apply.
+The miner's force-open minimum can exceed the default amount. BLACKBOX will refuse an insufficient escrow; it will not raise your amount automatically. There is **no local daily spending cap**. Every session still needs your chosen escrow, explicit approval and wallet signature. The miner's minimum and your available balance still apply.
 
 ## 4. Review before signing
 
@@ -59,7 +59,7 @@ A reachable endpoint, active calibration and a successful preview do **not** mea
 Check the right-hand panel:
 
 - Your account, serving miner, endpoint and model.
-- **Escrow (full payment)**, minimum escrow, estimated chain fee and fee allowance.
+- **Escrow (full payment)**, minimum escrow, estimated chain fee.
 - Channel, model hash, lifetime and approval expiry.
 - **Exact content to send**, with no secrets in it.
 
@@ -71,7 +71,7 @@ Select **Confirm and run** only when the preview is correct. The wallet asks you
 
 After approval, the Runner can submit that transaction once, wait for the miner's channel acknowledgement, request one verified turn from the chosen miner and attempt cooperative settlement. A channel in **PendingAck** has not been accepted by the miner; a channel in **Open** has been acknowledged, but this alone proves neither inference nor payment. The Runner will not automatically start another session or request another chain signature. Refusing the wallet prompt does not trigger a replacement request.
 
-The miner may briefly read a chain node that is behind the opening transaction. Only its exact HTTP 400 `channel not found on-chain` refusal allows the same opening notification to be sent again, with fresh authentication, for up to 60 seconds. Each attempt is recorded. This does not repeat the wallet transaction or inference; any other refusal or uncertain response stops the attempt.
+The miner may briefly read a chain node that is behind the opening transaction. Only its exact HTTP 400 `channel not found on-chain` refusal allows the same opening notification to be sent again, with fresh authentication, until the worker sees the channel or you stop waiting. Each attempt is recorded. This does not repeat the wallet transaction or inference; any other refusal or uncertain response stops the attempt.
 
 **This step spends test funds.** It is deliberately separate from connecting and reviewing.
 
@@ -90,7 +90,7 @@ Once the model response is verified, it is saved before payment acknowledgement.
 | **Stop waiting** | Explicitly aborts local wallet waiting and pending requests. Submitted work remains unresolved until checked; it does not close escrow or send a refund. |
 | Disconnect | Stops the browser's account connection and polling; it does not undo submitted work, close escrow or guarantee a refund. |
 
-**Check status is read-only.** This preview has no automatic timeout, refund or force-settlement transaction. If the cooperative flow cannot finish, recovery may require a separately reviewed official tool and an explicit human action. A new independent run does not resolve, refund or rewrite the uncertain operation; both records remain in history. The read-only history scan is bounded; an old session may remain unresolved here even if later recovery happened elsewhere.
+**Check status is read-only.** This preview has no automatic timeout, refund or force-settlement transaction. If the cooperative flow cannot finish, recovery may require a separately reviewed official tool and an explicit human action. A new independent run does not resolve, refund or rewrite the uncertain operation; both records remain in history. The read-only history scan has no application block-count cutoff, but needs the RPC's historical data. Exact finalized results are retained without rescanning.
 
 For an unresolved wallet record, **Check status** can show the observed channel state and its exact finalized block. **PendingAck** means the miner had not acknowledged at that block; **Open** means it had acknowledged. **Closed** or a missing channel alone does not establish a refund or settlement. Payment remains **Outcome unknown** until an exact terminal event is matched. These observations preserve the original record and do not block a new independent run.
 
@@ -108,7 +108,7 @@ For an unresolved wallet record, **Check status** can show the observed channel 
 | Miner connection is slow | Miner HTTP requests have no local time limit, including preflight, information, turn and close. A transient connection failure may reconnect the unfunded GET once; slow requests are not cut off by a timer. Invalid challenges, refused DNS and redirects are not retried. |
 | Miner acknowledgement deadline elapsed | The miner did not accept the force-open before its deadline, so no inference request was sent. Open the original record and use **Check status**; the Runner does not send an automatic refund. |
 | Escrow below minimum | Review the displayed minimum and choose an amount explicitly within your budget. |
-| Balance or fee allowance insufficient | Check test funds, reserve and fee estimate. BLACKBOX will not top up or increase the amount for you. |
+| Available balance insufficient | Check test funds, reserve and fee estimate. BLACKBOX will not top up or increase the amount for you. |
 | Testnet runtime unsupported | Wait for a reviewed SDK update. Do not bypass the runtime or genesis guard. |
 | Finalized head stale or unverifiable | Check the Testnet RPC and local clock. Approval is refused while a safe transaction lifetime cannot be established; do not bypass the check. |
 | Account changed after review | Cancel the unsigned preview and prepare again for the intended account. |
@@ -116,7 +116,7 @@ For an unresolved wallet record, **Check status** can show the observed channel 
 
 ## What this does and does not prove
 
-Wallet mode uses the official [FLOP SDK 0.14.0](https://github.com/flop-labs/network/releases/tag/sdk%2Fv0.14.0), pinned in the lockfile, against `wss://testnet.flop.network/`. It checks the expected Testnet genesis and the SDK's supported runtime versions. Runtime `1014042` passed the read-only compatibility check during this implementation; that is not proof of a completed paid run.
+Wallet mode uses the official [FLOP SDK 0.14.0](https://github.com/flop-labs/network/releases/tag/sdk%2Fv0.14.0), pinned in the lockfile, against `wss://testnet.flop.network/`. It checks the expected Testnet genesis and the SDK's supported runtime versions. Runtime `1014042` passed compatibility checks and one real manual inference/cooperative-settlement acceptance on 2026-12-01.
 
 A wallet transaction establishes payment authority for that session. It does not link a Technocore DID, enroll you in a rewards program or guarantee an airdrop. Spend directed to a miner under your control is not independent demand. Check the current [official Testnet rules](https://flop.finance/testnet/) before interpreting activity as eligible participation.
 

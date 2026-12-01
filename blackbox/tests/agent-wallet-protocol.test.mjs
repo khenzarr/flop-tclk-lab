@@ -32,6 +32,16 @@ const endpoint = 'https://fixture-miner.example';
 const challenge = 'fixture-only-auth-challenge';
 const reply = 'A verified fixture response.';
 
+async function finishMocked(t, pending) {
+  let done = false; const result = pending.finally(() => { done = true; });
+  for (let step = 0; step < 500 && !done; step++) {
+    await new Promise(resolve => setImmediate(resolve));
+    t.mock.timers.tick(1000);
+  }
+  assert.equal(done, true, 'the mocked finality polling must complete');
+  return result;
+}
+
 // Funding and enclave identities are synthetic; no RPC or HTTP request leaves this fixture.
 function fixturePair(seed) {
   const pair = crypto.sr25519PairFromSeed(new Uint8Array(32).fill(seed));
@@ -41,7 +51,7 @@ function fixturePair(seed) {
 
 function protocolHarness({ corruptReceipt = false, postFailure, malformedOpen = false, pendingAck = false, wireTurnDelayMs,
   visibilityFailures = 0, openFailureBody, openAttemptsChanged, wireDelayPhase, wireDelayMs,
-  holdCloseResponse = false, closeReadFailure = false } = {}) {
+  holdCloseResponse = false, closeReadFailure = false, closeReportedTxHash = settleHash, reuseConnection = false } = {}) {
   const funding = fixturePair(71); const miner = fixturePair(72);
   const enclave = cc.SessionKey.fromSeed(new Uint8Array(32).fill(73));
   const identity = { requestedSlug: 'fixture/model', registryModel: 'Fixture', registryVersion: '1',
@@ -49,7 +59,7 @@ function protocolHarness({ corruptReceipt = false, postFailure, malformedOpen = 
     measuredRoot: new Uint8Array(32).fill(2), decodePolicyHash: new Uint8Array(32).fill(3), precision: 1 };
   const identityWire = { ...identity, modelHash: hex(identity.modelHash), measuredRoot: hex(identity.measuredRoot),
     decodePolicyHash: hex(identity.decodePolicyHash) };
-  const counts = { signatures: 0, broadcasts: 0, disconnects: 0, posts: [], authRequests: [], writes: [], saved: [], timeline: [],
+  const counts = { connects: 0, signatures: 0, broadcasts: 0, disconnects: 0, posts: [], authRequests: [], writes: [], saved: [], timeline: [],
     failedBodyReads: 0, failedBodyCancels: 0, snapshots: 0, publicProbes: 0 };
   const seenAuthNonces = new Set();
   let turnStarted;
@@ -203,7 +213,7 @@ function protocolHarness({ corruptReceipt = false, postFailure, malformedOpen = 
         request.signal.addEventListener('abort', () => reject(Object.assign(new Error('MINER_REQUEST_ABORTED'), { code: 'MINER_REQUEST_ABORTED' })), { once: true });
       });
       return json({ settled: { channelId: body.channelId, minerPaid: '1990', burned: '10',
-        aggregateGn: body.aggregateGn, cooperative: true, txHash: settleHash } });
+        aggregateGn: body.aggregateGn, cooperative: true, txHash: closeReportedTxHash } });
     }
     assert.fail(`unexpected fixture endpoint: ${path}`);
   };
@@ -236,7 +246,7 @@ function protocolHarness({ corruptReceipt = false, postFailure, malformedOpen = 
       return request;
     },
   });
-  const adapter = new WalletSdkAdapter({ sdk, connect: async rpc => { assert.equal(rpc, WALLET_RPC); return api; }, minerFetch });
+  const adapter = new WalletSdkAdapter({ sdk, connect: async rpc => { assert.equal(rpc, WALLET_RPC); counts.connects++; return api; }, minerFetch, reuseConnection });
   const hooks = { saveIntent: async value => { privateIntent = value; counts.timeline.push('save-intent'); },
     beforeWrite: async (kind, metadata) => { counts.writes.push({ kind, ...metadata }); counts.timeline.push(kind); },
     signPayload: async () => ({ id: 1, signature: funding.sign(crypto.blake2AsU8a(encodedPayload, 256)) }),
@@ -274,15 +284,14 @@ test('other open 400 bodies never authorize replay or disclose response diagnost
   }
 });
 
-test('the miner channel visibility wait cannot outlive its opening deadline or replay a funded channel', { timeout: 15000 }, async t => {
+test('a definitive channel-visibility refusal can wait beyond the removed local minute without replaying funding', { timeout: 15000 }, async t => {
   let now = Date.now();
-  const h = protocolHarness({ visibilityFailures: 100, openAttemptsChanged: () => { now += 60001; } });
+  const h = protocolHarness({ visibilityFailures: 1, openAttemptsChanged: () => { now += 60001; } });
   h.adapter.now = () => now;
   const prepared = await h.adapter.prepare(h.draft, h.hooks); t.after(() => prepared.dispose());
-  await assert.rejects(prepared.execute(), error => {
-    assert.deepEqual(classifyWalletFailure(error), { code: 'WALLET_MINER_HTTP_REFUSED', minerPhase: 'open', minerHttpStatus: 400 }); return true;
-  });
-  assert.deepEqual(h.counts.posts, ['/session/open']);
+  const result = await prepared.execute();
+  assert.equal(result.settlementVerification, 'FINALIZED_EXACT');
+  assert.deepEqual(h.counts.posts, ['/session/open', '/session/open', '/session/turn', '/session/ack', '/session/checkpoint', '/session/close']);
   assert.equal(h.counts.signatures, 1); assert.equal(h.counts.broadcasts, 1);
 });
 
@@ -318,7 +327,7 @@ test('a valid slow miner response survives the former 15-second inner deadline a
   const execution = prepared.execute().then(result => ({ result }), error => ({ error }));
   await h.whenTurnStarted;
   t.mock.timers.tick(20000);
-  const outcome = await execution;
+  const outcome = await finishMocked(t, execution);
   assert.ifError(outcome.error);
   assert.equal(outcome.result.reply, reply);
   assert.equal(outcome.result.settlementVerification, 'FINALIZED_EXACT');
@@ -338,7 +347,7 @@ test('miner information, inference and close waits survive the removed local HTT
         if (phase === 'close') assert.equal(h.counts.saved[0].reply, reply, 'the answer remains saved while close waits');
         t.mock.timers.tick(delayMs);
       }
-      const outcome = await pending;
+      const outcome = await finishMocked(t, pending);
       assert.ifError(outcome.error); assert.equal(outcome.result.reply, reply);
       assert.equal(outcome.result.settlementVerification, 'FINALIZED_EXACT');
       assert.equal(h.counts.signatures, 1); assert.equal(h.counts.broadcasts, 1);
@@ -354,6 +363,15 @@ test('exact finalized settlement completes while the original close HTTP respons
   assert.equal(result.reply, reply); assert.equal(result.settlementVerification, 'FINALIZED_EXACT');
   assert.equal(result.observation.txHash, settleHash);
   assert.equal(h.counts.posts.filter(path => path === '/session/close').length, 1);
+  assert.equal(h.counts.signatures, 1); assert.equal(h.counts.broadcasts, 1);
+});
+
+test('an unexpected HTTP settlement hash cannot override an exact finalized on-chain claim', { timeout: 15000 }, async t => {
+  const h = protocolHarness({ closeReportedTxHash: `0x${'f1'.repeat(32)}` });
+  const prepared = await h.adapter.prepare(h.draft, h.hooks); t.after(() => prepared.dispose());
+  const result = await prepared.execute();
+  assert.equal(result.settlementVerification, 'FINALIZED_EXACT');
+  assert.equal(result.observation.txHash, settleHash);
   assert.equal(h.counts.signatures, 1); assert.equal(h.counts.broadcasts, 1);
 });
 
@@ -389,6 +407,18 @@ test('pinned real SDK composes wallet funding, authenticated turn verification a
   assert.ok(h.counts.timeline.indexOf('chain-submit') < h.counts.timeline.indexOf('broadcast'));
   await assert.rejects(() => prepared.execute(), /WALLET_RUN_ALREADY_ATTEMPTED/);
   assert.equal(h.counts.broadcasts, 1);
+});
+
+test('the real session SDK completes with a reused RPC lease and releases only its own connection', { timeout: 15000 }, async t => {
+  const h = protocolHarness({ reuseConnection: true });
+  const observer = await h.adapter.connection();
+  const prepared = await h.adapter.prepare(h.draft, h.hooks); t.after(() => prepared.dispose());
+  const result = await prepared.execute();
+  assert.equal(result.settlementVerification, 'FINALIZED_EXACT');
+  assert.equal(h.counts.connects, 1); assert.equal(h.counts.disconnects, 0);
+  await assert.rejects(h.adapter.closeConnection(), /WALLET_BUSY/);
+  await observer.api.disconnect(); await h.adapter.closeConnection();
+  assert.equal(h.counts.disconnects, 1);
 });
 
 test('the real SDK rejects a corrupted enclave receipt without ACK, close or automatic chain recovery', { timeout: 15000 }, async t => {

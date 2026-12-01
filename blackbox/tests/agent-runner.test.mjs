@@ -75,16 +75,16 @@ test('Agent duplicate Run submits once and preserves the original Stop controlle
   } finally { await cleanup(h); }
 });
 
-test('an explicitly configured finite daily cap still rejects invalid costs and counts prior attempts', async () => {
+test('legacy daily-cap settings no longer block valid separately approved gateway runs', async () => {
   const h = await harness({ dailyLimitFlop: '1', receipt: run => receiptFor(run, { state: 'released' }) });
   try {
-    for (const maxCostFlop of ['0', '-1', '1e-3', '0.0000001', '1.1', ' 0.1', '01', 0.1]) {
+    for (const maxCostFlop of ['0', '-1', '1e-3', '0.0000001', ' 0.1', '01', 0.1]) {
       await assert.rejects(() => prepare(h, { maxCostFlop }), /BUDGET_INVALID/);
     }
     const first = await prepare(h, { maxCostFlop: '0.6' }); await h.service.run({ id: first.id });
     const second = await prepare(h, { maxCostFlop: '0.5' });
-    await assert.rejects(() => h.service.run({ id: second.id }), /DAILY_BUDGET_REACHED/);
-    assert.equal(h.calls.post, 1);
+    await h.service.run({ id: second.id });
+    assert.equal(h.calls.post, 2); assert.equal((await h.service.status()).dailyLimitFlop, null);
     const stored = await h.service.store.read(first.id);
     assert.equal(stored.receiptStatus, 'released'); assert.equal(stored.receipt.settled_spend_raw, null);
   } finally { await cleanup(h); }

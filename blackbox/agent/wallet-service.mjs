@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { dailyHeld, flopRaw, pendingSpend, taskPrompt } from './tasks.mjs';
+import { flopRaw, pendingSpend, taskPrompt } from './tasks.mjs';
 import { TESTNET_GENESIS } from './gateway.mjs';
 import { normalizeMinerEndpoint } from './wallet-network.mjs';
 
@@ -102,9 +102,9 @@ export function walletView(run) {
 }
 
 export class WalletService {
-  constructor({ store, adapter, now = () => Date.now(), dailyLimitFlop = null, signingTimeoutMs = 120000 } = {}) {
-    this.store = store; this.adapter = adapter; this.now = now; this.limit = dailyLimitFlop === null ? null : flopRaw(dailyLimitFlop);
-    this.signingTimeoutMs = signingTimeoutMs; this.selected = null; this.connectionGeneration = 0; this.handles = new Map(); this.signatures = new Map();
+  constructor({ store, adapter, now = () => Date.now() } = {}) {
+    this.store = store; this.adapter = adapter; this.now = now;
+    this.selected = null; this.connectionGeneration = 0; this.handles = new Map(); this.signatures = new Map();
   }
   async sdk() {
     if (!this.adapter) { const { WalletSdkAdapter } = await import('./wallet-sdk.mjs'); this.adapter = new WalletSdkAdapter(); }
@@ -137,7 +137,7 @@ export class WalletService {
     if (!/^[0-9a-f]{8}-[0-9a-f-]{27}$/.test(body.requestId ?? '') || typeof body.miner !== 'string' || body.miner.length > 80) throw new Error('WALLET_REQUEST_INVALID');
     const endpoint = normalizeMinerEndpoint(body.endpoint); const prompt = taskPrompt(body);
     const escrow = flopRaw(body.maxCostFlop); const fees = flopRaw(body.feeAllowanceFlop);
-    if (escrow <= 0n || fees <= 0n || (this.limit !== null && escrow + fees > this.limit)) throw new Error('BUDGET_INVALID');
+    if (escrow <= 0n) throw new Error('BUDGET_INVALID');
     const selected = structuredClone(this.selected);
     const draft = { agentAddress: selected.address, address: selected.address, miner: body.miner, endpoint,
       model: body.model, prompt, maxCostRaw: escrow.toString(), maxFeeRaw: fees.toString() };
@@ -177,7 +177,7 @@ export class WalletService {
           || plan.channelId !== value.privateIntent.channelId || plan.miner !== value.privateIntent.miner
           || plan.promptSha256 !== textHash(prompt) || plan.agentAddress !== value.privateIntent.agent) throw new Error('WALLET_APPROVAL_CHANGED');
         value.walletPlan = Object.fromEntries(publicPlanFields.filter(key => plan[key] !== undefined).map(key => [key, plan[key]]));
-        value.approvalExpiresAt = new Date(this.now() + 5 * 60000).toISOString();
+        value.approvalExpiresAt = null;
         value.approvalHash = hash({ draftHash, plan: value.walletPlan, expiresAt: value.approvalExpiresAt }); value.status = 'PREPARED';
       });
       return walletView(result);
@@ -211,13 +211,8 @@ export class WalletService {
       if (run.status !== 'PREPARED' || run.walletAttempted) throw new Error('RUN_ALREADY_ATTEMPTED');
       if (!this.selected || this.selected.address !== run.walletPlan.agentAddress) throw new Error('WALLET_NOT_CONNECTED');
       if (body.approvalHash !== run.approvalHash) throw new Error('WALLET_APPROVAL_CHANGED');
-      if (!handle || this.now() >= Date.parse(run.approvalExpiresAt)) {
+      if (!handle) {
         run.status = 'CANCELED'; run.errorCode = 'WALLET_PREVIEW_EXPIRED'; return;
-      }
-      if (this.limit !== null) {
-        const runs = await this.store.list();
-        const date = new Date(this.now()).toISOString().slice(0, 10);
-        if (dailyHeld(runs, date) + flopRaw(run.maxCostFlop) + flopRaw(run.feeAllowanceFlop) > this.limit) throw new Error('DAILY_BUDGET_REACHED');
       }
       run.walletAttempted = true; run.status = 'WALLET_RUNNING'; run.startedAt = new Date(this.now()).toISOString();
     });
@@ -262,13 +257,12 @@ export class WalletService {
       const previous = run.journal.filter(item => item.kind === kind && (!path || item.path === path));
       const bodyHash = typeof metadata.bodySha256 === 'string' && /^[0-9a-f]{64}$/.test(metadata.bodySha256) ? metadata.bodySha256 : undefined;
       const visibilityRetry = kind === 'miner-post' && path === '/session/open'
-        && metadata.retryReason === 'CHANNEL_NOT_VISIBLE' && previous.length > 0 && previous.length < 31
+        && metadata.retryReason === 'CHANNEL_NOT_VISIBLE' && previous.length > 0
         && metadata.attempt === previous.length + 1 && bodyHash !== undefined
         && previous.every(item => item.bodySha256 === bodyHash)
         && !run.journal.some(item => item.kind === 'miner-post' && item.path !== '/session/open');
       if (previous.length && !visibilityRetry) throw new Error('RUN_ALREADY_ATTEMPTED');
       if (!previous.length && (metadata.retryReason !== undefined || (metadata.attempt !== undefined && metadata.attempt !== 1))) throw new Error('WALLET_REQUEST_INVALID');
-      if (['wallet-sign', 'chain-submit'].includes(kind) && this.now() >= Date.parse(run.approvalExpiresAt)) throw new Error('WALLET_APPROVAL_EXPIRED');
       if (kind === 'chain-submit' && !run.signatureReceived) throw new Error('WALLET_SIGNATURE_REFUSED');
       run.journal.push({ kind, at: new Date(this.now()).toISOString(), ...(path ? { path } : {}),
         ...(bodyHash ? { bodySha256: bodyHash } : {}), ...(path === '/session/open' ? { attempt: previous.length + 1 } : {}),
@@ -285,9 +279,8 @@ export class WalletService {
       value.status = 'WALLET_SIGNING';
     });
     return new Promise((resolve, reject) => {
-      const requestId = randomUUID(); const expiresAt = Math.min(this.now() + this.signingTimeoutMs, Date.parse(run.approvalExpiresAt));
-      const timer = setTimeout(() => { this.signatures.delete(id); reject(new Error('WALLET_SIGNING_EXPIRED')); }, Math.max(1, expiresAt - this.now()));
-      this.signatures.set(id, { requestId, payload: serialize(payload), approvalHash: run.approvalHash, expiresAt, timer, resolve, reject });
+      const requestId = randomUUID();
+      this.signatures.set(id, { requestId, payload: serialize(payload), approvalHash: run.approvalHash, resolve, reject });
     });
   }
   async sign(body) {
@@ -297,7 +290,7 @@ export class WalletService {
     if (body.rejected !== true && (typeof body.signature !== 'string' || !/^0x(?:[0-9a-f]{128}|[0-9a-f]{130}|[0-9a-f]{132})$/i.test(body.signature))) throw new Error('WALLET_SIGNATURE_INVALID');
     await this.update(body.id, run => {
       this.approvalValid(run);
-      if (run.status !== 'WALLET_SIGNING' || this.now() >= request.expiresAt || !this.selected || this.selected.address !== run.walletPlan.agentAddress) throw new Error('WALLET_SIGNING_EXPIRED');
+      if (run.status !== 'WALLET_SIGNING' || !this.selected || this.selected.address !== run.walletPlan.agentAddress) throw new Error('WALLET_SIGNING_EXPIRED');
       run.status = 'WALLET_RUNNING'; if (body.rejected !== true) run.signatureReceived = true;
     });
     this.signatures.delete(body.id); clearTimeout(request.timer);
@@ -309,7 +302,7 @@ export class WalletService {
     closed(body, ['id']); const run = await this.store.read(body.id);
     if (run.funding !== 'wallet') throw new Error('WALLET_ROUTE_REQUIRED');
     const request = this.signatures.get(body.id);
-    return { ...walletView(run), ...(request && this.now() < request.expiresAt ? { pendingSignature: {
+    return { ...walletView(run), ...(request ? { pendingSignature: {
       id: run.id, requestId: request.requestId, payload: request.payload, approvalHash: request.approvalHash,
     } } : {}) };
   }
@@ -348,6 +341,7 @@ export class WalletService {
     closed(body, ['id']); const stored = await this.store.read(body.id);
     if (stored.funding !== 'wallet') throw new Error('WALLET_ROUTE_REQUIRED');
     if (!stored.walletAttempted || !stored.privateIntent) return walletView(stored);
+    if (stored.settlementVerification === 'FINALIZED_EXACT' && ['COMPLETE', 'PAYMENT_REPORTED', 'REFUNDED'].includes(stored.status)) return walletView(stored);
     if (this.handles.has(body.id)) return this.progress(body);
     const observation = await (await this.sdk()).reconcile({ intent: stored.privateIntent, claim: stored.privateClaim });
     return walletView(await this.update(body.id, run => {

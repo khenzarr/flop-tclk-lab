@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { AgentStore } from './store.mjs';
 import { AgentGateway, TESTNET_GATEWAY, TESTNET_GENESIS } from './gateway.mjs';
-import { dailyHeld, flopRaw as raw, pendingSpend as pending, taskPrompt } from './tasks.mjs';
+import { flopRaw as raw, pendingSpend as pending, taskPrompt } from './tasks.mjs';
 import { WalletService, walletView } from './wallet-service.mjs';
 
 const hash = value => createHash('sha256').update(value).digest('hex');
@@ -9,8 +9,8 @@ const hash = value => createHash('sha256').update(value).digest('hex');
 export class AgentService {
   #key = null;
   constructor({ root, gateway = new AgentGateway(), walletAdapter, now = () => Date.now(), dailyLimitFlop = null } = {}) {
-    this.store = new AgentStore(root); this.gateway = gateway; this.now = now; this.dailyLimit = dailyLimitFlop === null ? null : raw(dailyLimitFlop);
-    this.dailyLimitFlop = dailyLimitFlop; this.controllers = new Map();
+    this.store = new AgentStore(root); this.gateway = gateway; this.now = now;
+    this.dailyLimitFlop = null; this.controllers = new Map();
     this.wallet = new WalletService({ store: this.store, adapter: walletAdapter, now, dailyLimitFlop });
   }
   configure({ apiKey }) {
@@ -35,8 +35,7 @@ export class AgentService {
     if (!/^[0-9a-f]{8}-[0-9a-f-]{27}$/.test(requestId ?? '')) throw new Error('TASK_INVALID');
     const amount = raw(maxCostFlop); const gatewayAmount = Number(maxCostFlop);
     // The gateway accepts a JSON number. It must retain the exact approved decimal value.
-    if (amount <= 0n || (this.dailyLimit !== null && amount > this.dailyLimit)
-      || raw(String(gatewayAmount)) !== amount) throw new Error('BUDGET_INVALID');
+    if (amount <= 0n || raw(String(gatewayAmount)) !== amount) throw new Error('BUDGET_INVALID');
     const prompt = taskPrompt({ task, input, model });
     const body = { model, messages: [{ role: 'user', content: prompt }], max_tokens: 1024,
       max_cost_flop: gatewayAmount, max_wait_ms: 30000, stream: false };
@@ -59,7 +58,7 @@ export class AgentService {
     if (preview.funding === 'wallet') throw new Error('WALLET_ROUTE_REQUIRED');
     if (preview.status !== 'PREPARED' || preview.postCalls !== 0) throw new Error('RUN_ALREADY_ATTEMPTED');
     await this.gateway.validateAccess(key, preview);
-    const controller = new AbortController(); const timeout = setTimeout(() => controller.abort(), 45000);
+    const controller = new AbortController();
     let run;
     try {
       run = await this.store.transaction(async () => {
@@ -70,11 +69,6 @@ export class AgentService {
           || value.body.max_cost_flop !== Number(value.maxCostFlop) || value.gateway !== TESTNET_GATEWAY
           || value.genesisHash !== TESTNET_GENESIS) throw new Error('PREVIEW_CHANGED');
         if (!readiness.models.some(model => model.id === value.model)) throw new Error('MODEL_UNAVAILABLE');
-        if (this.dailyLimit !== null) {
-          const runs = await this.store.list();
-          const date = new Date(this.now()).toISOString().slice(0, 10);
-          if (dailyHeld(runs, date) + raw(value.maxCostFlop) > this.dailyLimit) throw new Error('DAILY_BUDGET_REACHED');
-        }
         value.status = 'SUBMITTING'; value.postCalls = 1; value.startedAt = new Date(this.now()).toISOString();
         await this.store.save(value); this.controllers.set(id, controller); return value;
       });
@@ -95,7 +89,7 @@ export class AgentService {
       });
       // Receipt lookup is GET-only and never replays the paid request.
       return await this.reconcile({ id });
-    } finally { clearTimeout(timeout); if (this.controllers.get(id) === controller) this.controllers.delete(id); }
+    } finally { if (this.controllers.get(id) === controller) this.controllers.delete(id); }
   }
   async stop({ id }) {
     if ((await this.store.read(id)).funding === 'wallet') return this.wallet.stop({ id });

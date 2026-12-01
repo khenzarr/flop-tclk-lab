@@ -67,6 +67,9 @@ test('every wallet route requires local pairing and preserves safe wallet error 
       assert.deepEqual(await (await post(action, { origin: base, authorization })).json(), { action });
     }
     assert.deepEqual(called, actions);
+    for (let read = 0; read < 130; read++) {
+      assert.equal((await post('walletProgress', { origin: base, authorization })).status, 200);
+    }
     agentService.walletPrepare = () => { throw new Error('WALLET_RUNTIME_UNSUPPORTED'); };
     assert.deepEqual(await (await post('walletPrepare', { origin: base, authorization })).json(),
       { category: 'WALLET_ERROR', code: 'WALLET_RUNTIME_UNSUPPORTED' });

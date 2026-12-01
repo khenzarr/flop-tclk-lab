@@ -2,7 +2,7 @@
 
 Looking for installation and everyday use? Start with the [illustrated guide](../AGENT_RUNNER_GUIDE.md).
 
-For wallet-funded direct sessions, follow the separate [wallet guide](../AGENT_WALLET_GUIDE.md). Wallet mode is a feature preview on `codex/agent-wallet-testnet` until merged; a real wallet-funded acceptance run is pending.
+For wallet-funded direct sessions, follow the separate [wallet guide](../AGENT_WALLET_GUIDE.md). Wallet mode is a feature preview on `codex/agent-wallet-testnet` until merged; one manual wallet-funded inference and exact finalized cooperative settlement were verified on 2026-12-01.
 
 ## Gateway access
 
@@ -29,18 +29,18 @@ Connecting and preparing are read-only. A preview binds the selected account, mi
 
 Preparation checks finalized calibrated capacity and model data plus the endpoint's authentication challenge. These checks do not establish miner acceptance or completed paid inference. Wallet mode uses force-open: the miner must acknowledge the channel before `/session/open` or a turn is requested. `PendingAck` means that acknowledgement has not happened; `Open` establishes acknowledgement, not inference completion or payment. Capacity can change after a successful preview, and worker admission or signing may still be unavailable. The [official offer flow](https://docs.flop.network/docs/send-to-specific-miner) requires a matching miner-signed offer instead; fresh offers add admission evidence but do not guarantee a completed session. This preview does not automatically change opening paths.
 
-Cooperative settlement distributes the full approved escrow across the miner payment, protocol burn, validator fees and audit earmarks. Chain fees are extra. The fee allowance is a local check of estimates before signing and submission, **not an on-chain cap on the actual fee**. Account reserve is also protected during preparation.
+Cooperative settlement distributes the full approved escrow across the miner payment, protocol burn, validator fees and audit earmarks. Chain fees are extra. The network determines transaction fees. Estimates are displayed; the former local fee allowance no longer gates execution. Account reserve is also protected during preparation.
 
 ## Spending and recovery
 
 - Default run amount: **0.01 FLOP**. Gateway mode uses a cap; wallet mode pays the full escrow on cooperative settlement. Neither is a reward estimate.
-- There is **no local daily spending cap by default**. Each run still requires its own positive amount and explicit approval; wallet runs also require the exact transaction signature and a fee allowance.
-- Gateway credential quotas, miner minimum escrow, chain fees and available wallet balance remain separate requirements. Removing the local daily cap does not change them or authorize a background run.
+- There is **no local daily spending cap**, including legacy configured caps. Each run still requires its own positive amount and explicit approval; wallet transaction signing remains in the extension.
+- Gateway quotas, miner minimum escrow and available balance are enforced by their respective services or the chain. Native wallet signatures still authorize the selected transaction.
 - The approved per-request cap is also sent to the gateway.
-- There are no automatic paid retries or background inference loops.
+- There are no automatic paid retries or background inference loops. Authenticated local progress polling has no per-minute application rate cap. The miner may enforce its own protocol rate limit.
 - Miner HTTP waits have no local deadline: the adapter disables the transport timer and the SDK's configurable turn timer, including information, opening, turn and close requests. The 32 MiB response limit still matches the SDK codec. These client timers are not chain rules.
 - The local 22-minute wallet wait cutoff is removed. **Stop waiting** explicitly aborts pending local wallet requests and polling; submitted work remains unresolved until its exact outcome is observed. Chain acknowledgement deadlines, channel lifetime and mortal transaction validity remain enforced by the protocol.
-- Only an exact HTTP 400 `channel not found on-chain` opening refusal can repeat the identical `/session/open` notification, every two seconds for at most 60 seconds and 31 attempts. Each HTTP attempt is journaled. No wallet transaction, inference turn or ambiguous response is replayed.
+- Only an exact HTTP 400 `channel not found on-chain` opening refusal can repeat the identical `/session/open` notification, every two seconds until the worker sees the channel or the user stops waiting, without a local attempt/time ceiling. Each HTTP attempt is journaled. No wallet transaction, inference turn or ambiguous response is replayed.
 - Verified output is persisted before acknowledgement and remains available when later payment confirmation fails; output alone never establishes finalized payment.
 - An uncertain request remains in history without blocking a new independent run. Each new run requires its own review and approval and can incur a separate payment; it does not retry, refund or resolve the original operation.
 - **Check status** reads the original gateway receipt or finalized wallet-channel history; it does not resend inference.
@@ -48,11 +48,11 @@ Cooperative settlement distributes the full approved escrow across the miner pay
 - **Stop waiting** aborts local waiting, including pending wallet HTTP requests; it does not undo accepted work or guarantee a refund.
 - An unsigned wallet preview does not survive a Runner restart as executable approval. Cancel it, then explicitly prepare a new one. A signed or submitted uncertain session must instead retain its original record.
 - Wallet reconciliation accepts only an exact finalized settlement or refund match. A closed channel alone is insufficient; missing or out-of-window evidence stays unknown while new independent runs remain available.
-- Settlement accounting matches the full escrow against miner payment, protocol burn, validator fees and audit earmarks observed in the same finalized extrinsic for the same channel. Fees are read from `ValidatorFeeAccrued` and `AuditFeeEarmarked` events, never inferred from a fixed percentage. The run record shows the finalized block, transaction hash and payment breakdown.
+- An exact finalized miner-signed settlement call and event are authoritative. The HTTP response hash and locally known fee totals cannot override that evidence. Validator/audit fee events are projected for display only; a new or missing fee allocation does not fail the session. Invalid receipt signatures, roots, model identity or channel bindings remain invalid.
 - Cooperative close is delivered once. Finalized chain observation runs independently of the close HTTP response, so an exact settlement can complete even when that response stalls. A chain-read failure retains its original safe cause without starting SDK transaction recovery.
-- A transient stale-head check refreshes finalized state up to twice using reads only. Every replacement must pass the pinned SDK's unchanged wall-clock freshness bound; a persistent stale or future timestamp still refuses signing or broadcasting. The RPC connection window is 30 seconds, separate from miner HTTP waiting.
-- Preparation has no cumulative one-minute deadline. Individual RPC reads remain bounded; a sequence of healthy reads or freshness refreshes may take longer without starting signing or payment.
-- An unresolved wallet observation records only the matching channel, observed state, finalized block and bounded history result. `PendingAck` or `Open` is an observation at that block, not a terminal payment outcome. `Closed` or `MISSING` alone also cannot prove settlement or refund. The UI keeps the run `UNKNOWN` until an exact terminal event is matched.
+- Read-only previews do not require the SDK's signing freshness bound. At signing, an updated head must pass the unchanged SDK rule; a transient stale observation may refresh twice. The application reuses the exact decoded head and runtime version instead of fetching their metadata again. Sequential runs share one initialized official RPC client, with separate leases so one run cannot disconnect another. The SDK connection window is 30 seconds.
+- Preparation and individual RPC reads have no application deadline. The former five-minute preview expiry and two-minute wallet-prompt timeout are removed. Underlying provider errors, the SDK transaction watcher and on-chain mortal-era/channel deadlines remain effective. Explicit Stop waiting is available.
+- An unresolved wallet observation records only the matching channel, observed state, finalized block and history result. The application adds no historical block-count cutoff; RPC historical data must remain available. Unrelated raw event blocks are skipped before metadata decoding, and an already exact finalized result is retained without another RPC request. `PendingAck` or `Open` is an observation at that block, not a terminal payment outcome. `Closed` or `MISSING` alone also cannot prove settlement or refund. The UI keeps the run `UNKNOWN` until an exact terminal event is matched.
 - `WALLET_MINER_ACK_TIMEOUT` means the miner did not acknowledge before the deadline and the Runner sent no inference request. It does not mean escrow was refunded; inspect the original payment record. The Runner sends no automatic refund or replacement session.
 - This preview does not initiate timeout, refund or force-settlement transactions. Additional on-chain recovery requires separate human review and tooling; there is no automatic retry.
 
@@ -96,3 +96,18 @@ The interface follows the system's Reduce motion preference. Decorative effects 
 ## Other BLACKBOX workflows
 
 Runner installation does not need upstream TCLK or a signer. The separate [Deal Hub workflow](../GETTING_STARTED.md) does. [W1](../WORKLOAD_W1.md) validates supplied transcript records locally; [W2](../WORKLOAD_W2.md) publishes a reviewed result through explicit local signing and submission approvals.
+
+## Agent protocol review — 2026-12-01
+
+Reviewed against the live Testnet identity, published SDK 0.14.0, its installed direct-session implementation and these official pages:
+
+| Source | Checked result |
+| --- | --- |
+| [Agent integration](https://docs.flop.network/docs/agent-integration) and [onboarding](https://docs.flop.network/docs/agent-onboarding) | Gateway enrollment is separate from wallet-funded direct sessions; no DID is needed for this payment path. These pages contain older Devnet guidance. |
+| [Named-miner sessions](https://docs.flop.network/docs/send-to-specific-miner) | Miner/model identity, signed receipt verification, channel-key authentication and cooperative settlement match this flow. |
+| [SDK references](https://docs.flop.network/docs/sdk-references) and [SDK 0.14.0 release](https://github.com/flop-labs/network/releases/tag/sdk%2Fv0.14.0) | The release admits Testnet runtime 1014042; the older docs baseline 0.12.0 must not replace the installed compatible version. |
+| [Testnet network identity](https://docs.flop.network/docs/network-testnet?network=testnet) and [official links](https://docs.flop.network/docs/official-links) | The app uses the published Testnet RPC and genesis, rather than the Devnet endpoints in older examples. |
+| [Accounts](https://docs.flop.network/docs/agent-accounts-and-spend-control) and [upgrade](https://docs.flop.network/docs/upgrade) | Preserve journals and account identity. An ambiguous submission is inspected, not blindly replayed. |
+| Installed SDK direct-session implementation | Its durable onPrepared hook requires via=force; offer opening needs a separate supported durable integration. |
+
+Remaining defaults are 700 completion tokens and a 1200-second channel request; they are protocol request parameters, not a daily spending policy. The miner/operator may impose different terms. Only native wallet authorization and protocol identity/receipt/finality evidence establish success. No unconditional success flag is produced. One real manual payment cycle is verified; repeated automatic paid operation has not been accepted in this repository.
