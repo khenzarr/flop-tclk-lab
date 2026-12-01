@@ -214,24 +214,26 @@ test('a read-only preview may use an older head, while signing still requires th
     (await h.api.at()).query.timestamp = { now: async () => val(now - lagMs) };
     h.sdk.assertFinalizedHeadFresh = assertFinalizedHeadFresh; h.adapter.now = () => now;
     const prepared = await h.adapter.prepare(draft, h.hooks);
-    await assert.rejects(prepared.execute(), error => error.code === 'WALLET_FINALITY_STALE');
+    await assert.rejects(freshFinalized(h.api, h.sdk, () => now), error => error.code === 'WALLET_FINALITY_STALE');
+    await prepared.dispose();
     assert.equal(h.counts.saved.length, 1); assert.deepEqual(h.counts.hooks, []);
     assert.equal(h.counts.signature + h.counts.broadcast + h.counts.posts, 0);
   }
 });
 
-test('a persistently stale signing head retains its safe code without a signature or broadcast', async () => {
+test('a persistently stale signing head waits read-only until explicit cancellation', async () => {
     const h = harness(); let checks = 0;
-    h.sdk.assertFinalizedHeadFresh = async () => { checks++; throw new Error('fixture private RPC diagnostic'); };
-    const prepared = await h.adapter.prepare(draft, h.hooks);
-    await assert.rejects(prepared.execute(), error => error.code === 'WALLET_FINALITY_STALE');
+    let prepared;
+    h.sdk.assertFinalizedHeadFresh = async () => { if (++checks === 4) await prepared.dispose(); throw new Error('fixture private RPC diagnostic'); };
+    prepared = await h.adapter.prepare(draft, h.hooks);
+    await assert.rejects(prepared.execute(), error => error.code === 'WALLET_EXECUTION_STOPPED');
     assert.equal(h.counts.broadcast + h.counts.posts, 0);
-    assert.equal(h.counts.signature, 0); assert.equal(checks, 3);
+    assert.equal(h.counts.signature, 0); assert.equal(checks, 4);
     assert.deepEqual(h.counts.hooks, []);
 });
 
 test('transient stale observations refresh the finalized head without repeating a signature or submission', async () => {
-  for (const staleSamples of [1, 2]) {
+  for (const staleSamples of [1, 4]) {
     const h = harness(); let checks = 0;
     h.sdk.assertFinalizedHeadFresh = async () => {
       if (++checks <= staleSamples) { h.advanceChain({ block: 101n }); throw new Error('fixture transient stale head'); }

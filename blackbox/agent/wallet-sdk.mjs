@@ -124,19 +124,26 @@ async function signingHead(api, sdk, now) {
   return { head, block: BigInt(header.number), specVersion };
 }
 
-export async function freshFinalized(api, sdk, now = () => Date.now()) {
+export async function freshFinalized(api, sdk, now = () => Date.now(), signal) {
   // Retry observations only: a busy RPC can age a snapshot while it is read.
   // Every replacement head must still pass the SDK's unchanged freshness bound.
   for (let attempt = 0; ; attempt++) {
+    if (signal?.aborted) throw fail('WALLET_EXECUTION_STOPPED');
+    if (attempt && signal) await new Promise((resolve, reject) => {
+      const stopped = () => { clearTimeout(timer); reject(fail('WALLET_EXECUTION_STOPPED')); };
+      const timer = setTimeout(() => { signal.removeEventListener('abort', stopped); resolve(); }, 2000);
+      signal.addEventListener('abort', stopped, { once: true });
+      if (signal.aborted) stopped();
+    });
     if (api.rpc.chain.getHeader.raw && api.rpc.state.getRuntimeVersion.raw && api.rpc.state.getStorage?.raw && api.query?.timestamp?.now?.key) {
       try { return await signingHead(api, sdk, now); }
-      catch (error) { if (error.code !== 'WALLET_FINALITY_STALE' || attempt >= 2) throw error; else continue; }
+      catch (error) { if (error.code !== 'WALLET_FINALITY_STALE' || (!signal && attempt >= 2)) throw error; else continue; }
     }
     const view = await finalized(api, sdk);
     const cached = { consts: api.consts, at: hash => hash === view.head || hash?.toHex?.() === view.head.toHex()
       ? Promise.resolve(view.at) : api.at(hash) };
     try { await assertFreshHead(cached, sdk, view.head, now()); return view; }
-    catch (error) { if (error.code !== 'WALLET_FINALITY_STALE' || attempt >= 2) throw error; }
+    catch (error) { if (error.code !== 'WALLET_FINALITY_STALE' || (!signal && attempt >= 2)) throw error; }
   }
 }
 
@@ -330,7 +337,7 @@ export class WalletSdkAdapter {
         if (BigInt(plan.escrowRaw) < await minimumEscrow(api, sdk, capacityView, miner, BigInt(plan.maxDuration))) throw fail('WALLET_ESCROW_TOO_LOW');
         const nonce = numberString(await waitRead(api.rpc.system.accountNextIndex(agentAddress)));
         if (nonce !== plan.accountNonce) throw fail('WALLET_ACCOUNT_NONCE_CHANGED');
-        const view = await freshFinalized(api, sdk, this.now);
+        const view = await freshFinalized(api, sdk, this.now, abort.signal);
         if (view.specVersion !== plan.specVersion) throw fail('WALLET_RUNTIME_CHANGED');
         const best = BigInt((await waitRead(api.rpc.chain.getHeader())).number.toString());
         if (best - view.block >= 32n || BigInt(api.consts.system.blockHashCount.toString()) < 64n) throw fail('WALLET_FINALITY_STALE');
