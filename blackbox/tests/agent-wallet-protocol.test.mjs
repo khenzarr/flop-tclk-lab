@@ -51,7 +51,7 @@ function fixturePair(seed) {
 
 function protocolHarness({ corruptReceipt = false, postFailure, malformedOpen = false, pendingAck = false, wireTurnDelayMs,
   visibilityFailures = 0, openFailureBody, openAttemptsChanged, wireDelayPhase, wireDelayMs,
-  holdCloseResponse = false, closeReadFailure = false, closeReportedTxHash = settleHash, reuseConnection = false } = {}) {
+  holdCloseResponse = false, closeReadFailure = false, closeReportedTxHash = settleHash, reuseConnection = false, rawSigning = false } = {}) {
   const funding = fixturePair(71); const miner = fixturePair(72);
   const enclave = cc.SessionKey.fromSeed(new Uint8Array(32).fill(73));
   const identity = { requestedSlug: 'fixture/model', registryModel: 'Fixture', registryVersion: '1',
@@ -115,6 +115,17 @@ function protocolHarness({ corruptReceipt = false, postFailure, malformedOpen = 
     } } },
     disconnect: async () => { counts.disconnects++; },
   };
+  if (rawSigning) {
+    api.query = { timestamp: { now: { key: () => '0x1234' } } };
+    api.rpc.chain.getHeader.raw = async head => { assert.equal(head.toHex(), blockHash); return { number: '0x64' }; };
+    api.rpc.state.getRuntimeVersion.raw = async head => {
+      assert.equal(head.toHex(), blockHash); return { specVersion: 1014042, transactionVersion: 2, specName: 'flop-testnet' };
+    };
+    api.rpc.state.getStorage = { raw: async (key, head) => {
+      assert.equal(key, '0x1234'); assert.equal(head.toHex(), blockHash);
+      const encoded = Buffer.alloc(8); encoded.writeBigUInt64LE(BigInt(Date.now())); return `0x${encoded.toString('hex')}`;
+    } };
+  }
   const sdk = { ...official, ...cc, ...runtime, ...http, ...auth, ...submitter, ...compat, ...crypto, ...util,
     // The fixture replaces chain discovery only. Session orchestration, cryptographic
     // receipt verification, transaction watcher and every HTTP codec remain official.
@@ -409,8 +420,8 @@ test('pinned real SDK composes wallet funding, authenticated turn verification a
   assert.equal(h.counts.broadcasts, 1);
 });
 
-test('the real session SDK completes with a reused RPC lease and releases only its own connection', { timeout: 15000 }, async t => {
-  const h = protocolHarness({ reuseConnection: true });
+test('the real session SDK completes with a reused RPC lease and raw signing snapshot, releasing only its own connection', { timeout: 15000 }, async t => {
+  const h = protocolHarness({ reuseConnection: true, rawSigning: true });
   const observer = await h.adapter.connection();
   const prepared = await h.adapter.prepare(h.draft, h.hooks); t.after(() => prepared.dispose());
   const result = await prepared.execute();

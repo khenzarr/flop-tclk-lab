@@ -98,10 +98,40 @@ async function assertFreshHead(api, sdk, head, now) {
   }
 }
 
-async function freshFinalized(api, sdk, now) {
+// Raw RPC results avoid historical metadata lookups before the signing check.
+// Match SDK signMortal's order: observe the head, then check its timestamp
+// against the local time at that observation, before unrelated RPC work.
+async function signingHead(api, sdk, now) {
+  if (api.genesisHash.toHex().toLowerCase() !== TESTNET_GENESIS) throw fail('NETWORK_IDENTITY_UNVERIFIED');
+  const head = await api.rpc.chain.getFinalizedHead(); const observedAt = now();
+  const cached = { consts: api.consts, at: async requested => {
+    const requestedHex = typeof requested === 'string' ? requested : requested?.toHex?.();
+    if (requestedHex?.toLowerCase() !== head.toHex().toLowerCase()) throw fail('WALLET_FINALITY_STALE');
+    return { query: { timestamp: { now: async () => {
+      const raw = await api.rpc.state.getStorage.raw(api.query.timestamp.now.key(), head);
+      if (typeof raw !== 'string' || !/^0x[0-9a-f]{16}$/i.test(raw)) throw fail('WALLET_FINALITY_STALE');
+      const timestamp = Buffer.from(raw.slice(2), 'hex').readBigUInt64LE();
+      return { toString: () => timestamp.toString() };
+    } } } };
+  } };
+  const [header, runtime] = await Promise.all([
+    api.rpc.chain.getHeader.raw(head), api.rpc.state.getRuntimeVersion.raw(head),
+    assertFreshHead(cached, sdk, head, observedAt),
+  ]);
+  const specVersion = Number(runtime.specVersion);
+  try { sdk.assertSupportedSpecVersion(specVersion); } catch { throw fail('WALLET_RUNTIME_UNSUPPORTED'); }
+  if (!['flop-testnet', 'tzkv-runtime'].includes(runtime.specName) || String(runtime.transactionVersion) !== '2') throw fail('WALLET_RUNTIME_UNSUPPORTED');
+  return { head, block: BigInt(header.number), specVersion };
+}
+
+export async function freshFinalized(api, sdk, now = () => Date.now()) {
   // Retry observations only: a busy RPC can age a snapshot while it is read.
   // Every replacement head must still pass the SDK's unchanged freshness bound.
   for (let attempt = 0; ; attempt++) {
+    if (api.rpc.chain.getHeader.raw && api.rpc.state.getRuntimeVersion.raw && api.rpc.state.getStorage?.raw && api.query?.timestamp?.now?.key) {
+      try { return await signingHead(api, sdk, now); }
+      catch (error) { if (error.code !== 'WALLET_FINALITY_STALE' || attempt >= 2) throw error; else continue; }
+    }
     const view = await finalized(api, sdk);
     const cached = { consts: api.consts, at: hash => hash === view.head || hash?.toHex?.() === view.head.toHex()
       ? Promise.resolve(view.at) : api.at(hash) };
@@ -325,11 +355,13 @@ export class WalletSdkAdapter {
         await tx.signAsync(agentAddress, { signer: external, nonce, blockHash: view.head, era, tip: 0 });
         assertActive();
         // A human wallet prompt can outlive its mortal transaction. Never broadcast stale approval.
-        const afterSigning = await finalized(api, sdk);
-        const afterBest = BigInt((await waitRead(api.rpc.chain.getHeader())).number.toString());
+        const [afterSigning, afterNonce] = await Promise.all([
+          finalized(api, sdk), api.rpc.system.accountNextIndex(agentAddress),
+        ]);
+        const afterBest = BigInt((await api.rpc.chain.getHeader()).number.toString());
         const eraDeath = typeof era.death === 'function' ? BigInt(era.death(Number(view.block))) : view.block + 64n;
         if (afterSigning.specVersion !== plan.specVersion || afterBest >= eraDeath
-          || numberString(await waitRead(api.rpc.system.accountNextIndex(agentAddress))) !== nonce) throw fail('WALLET_APPROVAL_EXPIRED');
+          || numberString(afterNonce) !== nonce) throw fail('WALLET_APPROVAL_EXPIRED');
         chainSubmitted = true;
         await oneShot('chain-submit', { channelId: plan.channelId, txHash: tx.hash.toHex(), callHex: plan.callHex,
           accountNonce: nonce, eraBirth: view.block.toString(), eraPeriod: '64' });

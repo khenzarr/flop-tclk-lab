@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { blake2AsU8a, cryptoWaitReady, decodeAddress, encodeAddress, signatureVerify, sr25519PairFromSeed, sr25519Sign } from '@polkadot/util-crypto';
-import { WalletSdkAdapter, inspectFinalized, WALLET_RPC } from '../agent/wallet-sdk.mjs';
+import { WalletSdkAdapter, inspectFinalized, freshFinalized, WALLET_RPC } from '../agent/wallet-sdk.mjs';
 import { TESTNET_GENESIS } from '../agent/gateway.mjs';
 
 await cryptoWaitReady();
@@ -259,6 +259,58 @@ test('freshness uses the already decoded exact-head view instead of repeating me
   assert.equal(views, 2); assert.equal(checks, 0);
   await assert.rejects(prepared.execute(), /FIXTURE_DONE_AFTER_ONE_CHAIN_CALL/);
   assert.equal(views, 5); assert.equal(checks, 1);
+});
+
+function rawSigningFixture(h, { stamp, runtime = {} }) {
+  h.api.consts.babe = { expectedBlockTime: val(1000) };
+  h.api.query = { timestamp: { now: { key: () => '0x1234' } } };
+  h.api.rpc.chain.getHeader.raw = async head => { assert.equal(head.toHex(), zero); return { number: '0x64' }; };
+  h.api.rpc.state.getRuntimeVersion.raw = async head => {
+    assert.equal(head.toHex(), zero);
+    return { specVersion: 1014040, transactionVersion: 2, specName: 'flop-testnet', ...runtime };
+  };
+  h.api.rpc.state.getStorage = { raw: async (key, head) => {
+    assert.equal(key, '0x1234'); assert.equal(head.toHex(), zero);
+    if (typeof stamp === 'string') return stamp;
+    const buffer = Buffer.alloc(8); buffer.writeBigUInt64LE(BigInt(stamp)); return `0x${buffer.toString('hex')}`;
+  } };
+  h.sdk.assertFinalizedHeadFresh = assertFinalizedHeadFresh;
+}
+
+test('signing freshness samples time at head observation while raw metadata reads run in parallel', async () => {
+  const h = harness(); const initial = 1796040000000; let clock = initial;
+  rawSigningFixture(h, { stamp: initial - 11000 });
+  const original = h.api.rpc.state.getRuntimeVersion.raw;
+  h.api.rpc.state.getRuntimeVersion.raw = async head => { await new Promise(resolve => setImmediate(resolve)); clock += 9000; return original(head); };
+  h.api.at = async () => assert.fail('The signing snapshot must not request historical metadata');
+  const view = await freshFinalized(h.api, h.sdk, () => clock);
+  assert.equal(view.block, 100n); assert.equal(view.specVersion, 1014040);
+  assert.equal(clock, initial + 9000);
+  assert.equal(h.counts.signature + h.counts.broadcast + h.counts.posts, 0);
+});
+
+test('raw signing snapshots still reject stale/future/missing timestamps, wrong network and unsupported runtime', async () => {
+  const now = 1796040000000;
+  for (const [config, code] of [
+    [{ stamp: now - 17000 }, 'WALLET_FINALITY_STALE'], [{ stamp: now + 17000 }, 'WALLET_FINALITY_STALE'],
+    [{ stamp: '0x00' }, 'WALLET_FINALITY_STALE'], [{ stamp: now, runtime: { specVersion: 999 } }, 'WALLET_RUNTIME_UNSUPPORTED'],
+    [{ stamp: now, runtime: { transactionVersion: 3 } }, 'WALLET_RUNTIME_UNSUPPORTED'],
+  ]) {
+    const h = harness(); rawSigningFixture(h, config);
+    await assert.rejects(freshFinalized(h.api, h.sdk, () => now), error => error.code === code);
+    assert.equal(h.counts.signature + h.counts.broadcast + h.counts.posts, 0);
+  }
+  const wrong = harness({ badGenesis: true }); rawSigningFixture(wrong, { stamp: now });
+  await assert.rejects(freshFinalized(wrong.api, wrong.sdk, () => now), /NETWORK_IDENTITY_UNVERIFIED/);
+});
+
+test('raw signing timestamp success cannot bypass the best-versus-finalized block guard', async () => {
+  const h = harness(); const now = 1796040000000;
+  rawSigningFixture(h, { stamp: now }); h.adapter.now = () => now;
+  const prepared = await h.adapter.prepare(draft, h.hooks);
+  h.advanceChain({ block: 140n });
+  await assert.rejects(prepared.execute(), /WALLET_FINALITY_STALE/);
+  assert.equal(h.counts.signature + h.counts.broadcast + h.counts.posts, 0);
 });
 
 test('read-only preparation may exceed a minute without starting signing or payment', async t => {
